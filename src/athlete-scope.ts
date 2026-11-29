@@ -38,6 +38,12 @@ export function hevyRoutineNotForCoachMessage(): string {
     "athlete's calendar. Pass a structured workout (workout) instead."
   );
 }
+
+/**
+ * Clear error for an Intervals 403 on a coach target: names the athlete
+ * and the exact setting that fixes it. Nothing was read or written.
+ */
+export function coachAccessDeniedMessage(athleteId: string): string {
   return (
     `Intervals refused access to athlete ${athleteId} (403). ` +
     `That athlete must have accepted you as their coach and enabled ` +
