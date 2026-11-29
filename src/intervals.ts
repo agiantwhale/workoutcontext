@@ -13,6 +13,11 @@ import {
   validateActivityIntervalWrites,
 } from "./activity-intervals.js";
 import {
+  coachAccessDeniedMessage,
+  isCoachTarget,
+  resolveAthleteId,
+} from "./athlete-scope.js";
+import {
   deriveLabelSpec,
   deriveLapLabelSpec,
   extractStreams,
@@ -33,6 +38,7 @@ import {
   activityMessageFields,
   activityStreamFields,
   applyPlanFields,
+  athleteIdField,
   athleteRouteFields,
   athleteUpdateFields,
   chatMessageFields,
@@ -551,6 +557,20 @@ export function registerIntervalsTools(
   const resolvedAthleteId = athleteId && athleteId !== "" ? athleteId : "0";
   const athlete = () => resolvedAthleteId;
   const log = opts?.log ?? createLogger(UNKNOWN_USER_ID);
+
+  // Coach access (Option A): an Intervals 403 on an explicit coach target
+  // becomes a clear access error naming the athlete and the fix; every
+  // other error passes through unchanged.
+  function mapCoachAccessError(e: unknown, target: string): unknown {
+    if (
+      e instanceof IntervalsHttpError &&
+      e.status === 403 &&
+      target !== athlete()
+    ) {
+      return new Error(coachAccessDeniedMessage(target));
+    }
+    return e;
+  }
 
   const intervalsFetch = createIntervalsFetch(getAccessToken);
 
@@ -3122,11 +3142,71 @@ export function registerIntervalsTools(
 
   server.tool(
     "intervals_get_athlete",
-    "Get the athlete's profile/configuration object.",
+    "Get an athlete's profile/configuration object. Pass athlete_id to read a coached or followed athlete instead of yourself; omit it to read your own profile.",
+    {
+      athlete_id: athleteIdField,
+    },
+    async ({ athlete_id }) => {
+      const target = resolveAthleteId(athlete_id, athlete());
+      try {
+        const data = await intervalsFetch(`/athlete/${enc(target)}`);
+        if (isCoachTarget(athlete_id, athlete())) {
+          log.info("coach/target", {
+            targetAthleteId: target,
+            tool: "intervals_get_athlete",
+          });
+        }
+        return ok(data);
+      } catch (e) {
+        throw mapCoachAccessError(e, target);
+      }
+    },
+  );
+
+  server.tool(
+    "intervals_list_athletes",
+    "List athletes you can access through this connection: yourself, plus any athlete you coach or follow. Coached athletes cannot be enumerated under OAuth, so the list holds only yourself unless Intervals enables discovery — pass a coached athlete's id directly to a tool's athlete_id instead.",
     {},
     async () => {
-      const data = await intervalsFetch(`/athlete/${athlete()}`);
-      return ok(data);
+      const self = (await intervalsFetch(
+        `/athlete/${enc(athlete())}`,
+      )) as Record<string, unknown>;
+      const athletes: Array<Record<string, unknown>> = [
+        {
+          athlete_id: String(self.id ?? athlete()),
+          name: typeof self.name === "string" ? self.name : undefined,
+          access: "self",
+          can_write: true,
+        },
+      ];
+      // Upstream discovery (GET /api/v1/athletes) requires an API key and
+      // 401s under an OAuth bearer token, so this is best-effort: if it
+      // ever answers, project the entries down; otherwise stay self-only.
+      try {
+        const listed = (await intervalsFetch(`/athletes`)) as unknown;
+        if (Array.isArray(listed)) {
+          for (const entry of listed) {
+            if (entry === null || typeof entry !== "object") continue;
+            const e = entry as Record<string, unknown>;
+            if (typeof e.id !== "string") continue;
+            if (e.id === self.id) continue;
+            athletes.push({
+              athlete_id: e.id,
+              name: typeof e.name === "string" ? e.name : undefined,
+              access: "coach-or-follow",
+              // Write access depends on whether the athlete accepted you
+              // as a coach; a write attempt fails clearly if they did not.
+              can_write: undefined,
+            });
+          }
+        }
+      } catch {
+        // Discovery unavailable under OAuth — self-only stands.
+      }
+      return ok({
+        athletes,
+        note: "Coached athletes cannot be enumerated under OAuth. To act on a coached athlete, pass their id (e.g. i290753) to a tool's athlete_id parameter; the call fails clearly if you lack access.",
+      });
     },
   );
 
