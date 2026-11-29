@@ -2,7 +2,7 @@ import { OAuthProvider, type OAuthHelpers } from "@cloudflare/workers-oauth-prov
 import { McpAgent } from "agents/mcp";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { AuthHandler } from "./auth-handler.js";
-import { registerIntervalsTools, registerWorkoutJsonSchemaTool, INTERVALS_OAUTH } from "./intervals.js";
+import { registerIntervalsTools, registerWorkoutJsonSchemaTool, INTERVALS_OAUTH, mapCoachCallError } from "./intervals.js";
 import { registerHevyTools } from "./hevy.js";
 import { registerStravaTools, STRAVA_OAUTH } from "./strava.js";
 import { registerOuraTools, OURA_OAUTH } from "./oura.js";
@@ -159,6 +159,12 @@ export class WorkoutContextMCP extends McpAgent<Env, unknown, Props> {
   // second init() on the same instance doesn't double-wrap (and double-log).
   private _toolCallLoggingWrapped = false;
 
+  // The Intervals athlete id this session authenticates as (set when the
+  // Intervals tools register). The tools/call wrapper below uses it to
+  // map a 403 on a call that named a different athlete (coach access) to
+  // a clear access error — see mapCoachCallError in src/intervals.ts.
+  private intervalsAthleteId?: string;
+
   async init() {
     const props = this.props;
     if (!props?.userId) return; // no valid grant, nothing to register
@@ -190,7 +196,10 @@ export class WorkoutContextMCP extends McpAgent<Env, unknown, Props> {
             return result;
           } catch (e) {
             log.info("tools/call", { name, ms: Date.now() - start, status: "error" }, toolCallErrorNote(e, callArgs[0]));
-            throw e;
+            // Coach access: a 403 on a call that named a coached athlete
+            // becomes a clear access error for the client; the raw 403
+            // stays in the log line above.
+            throw mapCoachCallError(e, callArgs[0], this.intervalsAthleteId);
           }
         };
         return (originalTool as any)(...args.slice(0, -1), wrapped);
@@ -246,8 +255,9 @@ export class WorkoutContextMCP extends McpAgent<Env, unknown, Props> {
       this.env.INTERVALS_CLIENT_ID,
       this.env.INTERVALS_CLIENT_SECRET,
       this.intervalsRefreshLock,
-      (getAccessToken, providerUserId) =>
-        registerIntervalsTools(
+      (getAccessToken, providerUserId) => {
+        this.intervalsAthleteId = providerUserId;
+        return registerIntervalsTools(
           this.server,
           getAccessToken,
           providerUserId,
@@ -256,7 +266,8 @@ export class WorkoutContextMCP extends McpAgent<Env, unknown, Props> {
           // Hevy is not connected.
           this.makeApiKeyGetter("hevy", "Hevy"),
           { log },
-        ),
+        );
+      },
     );
 
     await this.registerOAuthProvider(

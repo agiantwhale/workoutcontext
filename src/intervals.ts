@@ -208,6 +208,31 @@ export class IntervalsHttpError extends Error {
   }
 }
 
+// Coach access (Option A): map an Intervals 403 on a call that named a
+// different athlete to a clear access error naming the athlete and the
+// fix. Called from the tools/call wrapper in src/index.ts, which sees
+// every tool call's args — one place covers every threaded tool, present
+// and future. Any other error passes through unchanged; the wrapper logs
+// the original error first, so the raw 403 stays in the logs.
+export function mapCoachCallError(
+  e: unknown,
+  callArgs: unknown,
+  sessionAthleteId: string | undefined,
+): unknown {
+  const target = (callArgs as Record<string, unknown> | null)?.athlete_id;
+  if (
+    typeof target === "string" &&
+    target.trim() !== "" &&
+    sessionAthleteId !== undefined &&
+    target.trim() !== sessionAthleteId &&
+    e instanceof IntervalsHttpError &&
+    e.status === 403
+  ) {
+    return new Error(coachAccessDeniedMessage(target.trim()));
+  }
+  return e;
+}
+
 // === Shared Intervals client + labeler flow (webhook fan-out + MCP tool) ===
 //
 // The webhook fan-out (src/auth-handler.ts) runs the labeler for a user
@@ -558,18 +583,17 @@ export function registerIntervalsTools(
   const athlete = () => resolvedAthleteId;
   const log = opts?.log ?? createLogger(UNKNOWN_USER_ID);
 
-  // Coach access (Option A): an Intervals 403 on an explicit coach target
-  // becomes a clear access error naming the athlete and the fix; every
-  // other error passes through unchanged.
-  function mapCoachAccessError(e: unknown, target: string): unknown {
-    if (
-      e instanceof IntervalsHttpError &&
-      e.status === 403 &&
-      target !== athlete()
-    ) {
-      return new Error(coachAccessDeniedMessage(target));
+  // Coach access (Option A): resolve a call's target athlete and log the
+  // targeting on entry, so a coach action is distinguishable from a
+  // self action in the logs. Returns the target id for the handler's
+  // paths. A 403 on the target is mapped centrally — see
+  // mapCoachCallError, applied by the tools/call wrapper in src/index.ts.
+  function coachTarget(athleteId: string | undefined, tool: string): string {
+    const target = resolveAthleteId(athleteId, athlete());
+    if (isCoachTarget(athleteId, athlete())) {
+      log.info("coach/target", { targetAthleteId: target, tool });
     }
-    return e;
+    return target;
   }
 
   const intervalsFetch = createIntervalsFetch(getAccessToken);
@@ -620,15 +644,18 @@ export function registerIntervalsTools(
 
   // Follow-up load override (create-then-update pattern): PUT the full
   // bundle with the planned load, re-fetch, and confirm it stuck.
+  // `target` is the athlete the load applies to — defaults to self; the
+  // coach paths (create/update event, bulk) pass their resolved target.
   async function applyPlannedLoad(
     event: Record<string, unknown>,
     plannedLoad: number,
+    target: string = athlete(),
   ): Promise<Record<string, unknown>> {
     const eventId = event.id as string | number;
     const bundle = eventPutBundle(event);
     bundle.icu_training_load = plannedLoad;
     try {
-      await intervalsFetch(`/athlete/${athlete()}/events/${enc(eventId)}`, {
+      await intervalsFetch(`/athlete/${target}/events/${enc(eventId)}`, {
         method: "PUT",
         body: JSON.stringify(bundle),
       });
@@ -645,7 +672,7 @@ export function registerIntervalsTools(
       );
     }
     const refetched = (await intervalsFetchWorkout(
-      `/athlete/${athlete()}/events/${enc(eventId)}`,
+      `/athlete/${target}/events/${enc(eventId)}`,
       {},
       "load override re-fetch",
       eventId,
@@ -674,9 +701,10 @@ export function registerIntervalsTools(
   server.tool(
     "intervals_list_activities",
     "List the athlete's activities in a date range (oldest..newest, YYYY-MM-DD).",
-    DateRange,
-    async ({ oldest, newest }) => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/activities?oldest=${oldest}&newest=${newest}`,
+    { ...DateRange, athlete_id: athleteIdField },
+    async ({ oldest, newest, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_list_activities");
+      const data = await intervalsFetch(`/athlete/${target}/activities?oldest=${oldest}&newest=${newest}`,
       );
       return ok(data);
     },
@@ -745,12 +773,14 @@ export function registerIntervalsTools(
         .max(200)
         .optional()
         .describe("Max results to return — Intervals caps activity search at 200"),
+      athlete_id: athleteIdField,
     },
-    async ({ q, limit }) => {
+    async ({ q, limit, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_search_activities");
       const qs = new URLSearchParams();
       qs.set("q", q);
       if (limit !== undefined) qs.set("limit", String(limit));
-      const data = await intervalsFetch(`/athlete/${athlete()}/activities/search?${qs}`,
+      const data = await intervalsFetch(`/athlete/${target}/activities/search?${qs}`,
       );
       return ok(data);
     },
@@ -1445,9 +1475,10 @@ export function registerIntervalsTools(
   server.tool(
     "intervals_get_wellness",
     "Wellness entries (HRV, RHR, sleep, weight, etc.) for a date range.",
-    DateRange,
-    async ({ oldest, newest }) => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/wellness?oldest=${oldest}&newest=${newest}`,
+    { ...DateRange, athlete_id: athleteIdField },
+    async ({ oldest, newest, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_get_wellness");
+      const data = await intervalsFetch(`/athlete/${target}/wellness?oldest=${oldest}&newest=${newest}`,
       );
       return ok(data);
     },
@@ -1539,12 +1570,14 @@ export function registerIntervalsTools(
         .describe(
           "Only return events in these categories (e.g. ['NOTE']). Omit to return all categories.",
         ),
+      athlete_id: athleteIdField,
     },
-    async ({ oldest, newest, include_workout_doc, category }) => {
+    async ({ oldest, newest, include_workout_doc, category, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_list_events");
       const suffix =
         category !== undefined ? `&category=${category.join(",")}` : "";
       const data = await intervalsFetch(
-        `/athlete/${athlete()}/events?oldest=${oldest}&newest=${newest}${suffix}`,
+        `/athlete/${target}/events?oldest=${oldest}&newest=${newest}${suffix}`,
       );
       if (!Array.isArray(data)) return ok(data);
       return ok(
@@ -1721,14 +1754,17 @@ export function registerIntervalsTools(
       ...EventInputShape,
       ...WorkoutParamsShape,
       ...HevyRoutineParamsShape,
+      athlete_id: athleteIdField,
     },
     async (input) => {
       const {
         workout: workoutRaw,
         caption,
         hevy_routine_id: hevyRoutineIdRaw,
+        athlete_id,
         ...rest
       } = input;
+      const target = coachTarget(athlete_id, "intervals_create_event");
       // --- Hevy-routine path (issue #169, Part 1) ---
       if (hevyRoutineIdRaw !== undefined) {
         if (workoutRaw !== undefined) {
@@ -1793,7 +1829,7 @@ export function registerIntervalsTools(
           external_id: rest.external_id ?? `hevy-${routineId}`,
         };
         const created = (await intervalsFetchWorkout(
-          `/athlete/${athlete()}/events`,
+          `/athlete/${target}/events`,
           { method: "POST", body: JSON.stringify(payload) },
           "create",
         )) as Record<string, unknown>;
@@ -1807,7 +1843,7 @@ export function registerIntervalsTools(
           );
         }
         const fetched = (await intervalsFetchWorkout(
-          `/athlete/${athlete()}/events/${enc(eventId as string | number)}`,
+          `/athlete/${target}/events/${enc(eventId as string | number)}`,
           {},
           "verify re-fetch",
           eventId as string | number,
@@ -1820,7 +1856,7 @@ export function registerIntervalsTools(
         return ok({ ...fetched, hevy_routine: stored, verified });
       }
       if (workoutRaw === undefined && caption === undefined) {
-        const data = await intervalsFetch(`/athlete/${athlete()}/events`, {
+        const data = await intervalsFetch(`/athlete/${target}/events`, {
           method: "POST",
           body: JSON.stringify(rest),
         });
@@ -1838,7 +1874,7 @@ export function registerIntervalsTools(
           hevyConnected: getHevyApiKey !== undefined,
         })) {
           log.info("events/create", {
-            athleteId: athlete(),
+            athleteId: target,
             eventId: String(createdId ?? "?"),
             kind,
           });
@@ -1930,7 +1966,7 @@ export function registerIntervalsTools(
       delete payload.moving_time;
       if (plannedLoad !== undefined) delete payload.icu_training_load;
       const created = (await intervalsFetchWorkout(
-        `/athlete/${athlete()}/events`,
+        `/athlete/${target}/events`,
         { method: "POST", body: JSON.stringify(payload) },
         "create",
       )) as Record<string, unknown>;
@@ -1944,7 +1980,7 @@ export function registerIntervalsTools(
         );
       }
       const fetched = (await intervalsFetchWorkout(
-        `/athlete/${athlete()}/events/${enc(eventId as string | number)}`,
+        `/athlete/${target}/events/${enc(eventId as string | number)}`,
         {},
         "verify re-fetch",
         eventId as string | number,
@@ -1953,7 +1989,7 @@ export function registerIntervalsTools(
         fetched,
         refetch: () =>
           intervalsFetchWorkout(
-            `/athlete/${athlete()}/events/${enc(eventId as string | number)}`,
+            `/athlete/${target}/events/${enc(eventId as string | number)}`,
             {},
             "verify refetch (retry)",
             eventId as string | number,
@@ -1970,7 +2006,7 @@ export function registerIntervalsTools(
       });
       let finalEvent = fetched;
       if (plannedLoad !== undefined) {
-        finalEvent = await applyPlannedLoad(fetched, plannedLoad);
+        finalEvent = await applyPlannedLoad(fetched, plannedLoad, target);
       }
       return ok({ ...finalEvent, workout: stored, verified });
     },
@@ -1986,8 +2022,10 @@ export function registerIntervalsTools(
       ...EventInputShape,
       ...WorkoutParamsShape,
       ...WorkoutPatchShape,
+      athlete_id: athleteIdField,
     },
-    async ({ eventId, ...input }) => {
+    async ({ eventId, athlete_id, ...input }) => {
+      const target = coachTarget(athlete_id, "intervals_update_event");
       const {
         workout: workoutRaw,
         workout_patch: patchRaw,
@@ -1999,7 +2037,7 @@ export function registerIntervalsTools(
         patchRaw === undefined &&
         caption === undefined
       ) {
-        const data = await intervalsFetch(`/athlete/${athlete()}/events/${enc(eventId)}`,
+        const data = await intervalsFetch(`/athlete/${target}/events/${enc(eventId)}`,
           { method: "PUT", body: JSON.stringify(rest) },
         );
         return ok(data);
@@ -2052,7 +2090,7 @@ export function registerIntervalsTools(
       // excludes it and Intervals derives it from the workout, so a
       // caller-supplied value is silently dropped (Nov 18, 2026).
       const current = (await intervalsFetchWorkout(
-        `/athlete/${athlete()}/events/${enc(eventId)}`,
+        `/athlete/${target}/events/${enc(eventId)}`,
         {},
         "fetch current event",
         eventId,
@@ -2159,13 +2197,13 @@ export function registerIntervalsTools(
       bundle.description = description;
       bundle.type = rest.type ?? stored.sport;
       await intervalsFetchWorkout(
-        `/athlete/${athlete()}/events/${enc(eventId)}`,
+        `/athlete/${target}/events/${enc(eventId)}`,
         { method: "PUT", body: JSON.stringify(bundle) },
         "update",
         eventId,
       );
       const fetched = (await intervalsFetchWorkout(
-        `/athlete/${athlete()}/events/${enc(eventId)}`,
+        `/athlete/${target}/events/${enc(eventId)}`,
         {},
         "verify re-fetch",
         eventId,
@@ -2174,7 +2212,7 @@ export function registerIntervalsTools(
         fetched,
         refetch: () =>
           intervalsFetchWorkout(
-            `/athlete/${athlete()}/events/${enc(eventId)}`,
+            `/athlete/${target}/events/${enc(eventId)}`,
             {},
             "verify refetch (retry)",
             eventId,
@@ -2186,7 +2224,7 @@ export function registerIntervalsTools(
           log.info(
             "verify/refetch",
             { eventId },
-            verifyRefetchNote(error, { eventId, ...input }),
+            verifyRefetchNote(error, { eventId, athlete_id, ...input }),
           ),
       });
       let finalEvent = fetched;
@@ -2194,7 +2232,7 @@ export function registerIntervalsTools(
         plannedLoad !== undefined &&
         (fetched.icu_training_load as number | undefined) !== plannedLoad
       ) {
-        finalEvent = await applyPlannedLoad(fetched, plannedLoad);
+        finalEvent = await applyPlannedLoad(fetched, plannedLoad, target);
       }
       return ok({ ...finalEvent, workout: finalStored, verified });
     },
@@ -2203,9 +2241,10 @@ export function registerIntervalsTools(
   server.tool(
     "intervals_delete_event",
     "Delete a calendar event by id. Pass the id as a string (e.g. \"127846599\"); raw numbers are coerced.",
-    { eventId: z.coerce.string().min(1) },
-    async ({ eventId }) => {
-      await intervalsFetch(`/athlete/${athlete()}/events/${enc(eventId)}`, {
+    { eventId: z.coerce.string().min(1), athlete_id: athleteIdField },
+    async ({ eventId, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_delete_event");
+      await intervalsFetch(`/athlete/${target}/events/${enc(eventId)}`, {
         method: "DELETE",
       });
       return ok({ deleted: eventId });
@@ -2215,9 +2254,10 @@ export function registerIntervalsTools(
   server.tool(
     "intervals_get_event",
     "Fetch a single calendar event by numeric id. If the event was created with the `workout` JSON param, the stored workout is returned as a `workout` field; if it was created with `hevy_routine_id`, the stored prescription is returned as a `hevy_routine` field (both extracted from the HTML comment in the description).",
-    { eventId: z.number().int() },
-    async ({ eventId }) => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/events/${enc(eventId)}`,
+    { eventId: z.number().int(), athlete_id: athleteIdField },
+    async ({ eventId, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_get_event");
+      const data = await intervalsFetch(`/athlete/${target}/events/${enc(eventId)}`,
       );
       return ok(attachWorkout(data));
     },
@@ -2312,9 +2352,11 @@ export function registerIntervalsTools(
         .object(applyPlanFields)
         .passthrough()
         .describe("Plan application fields (ApplyPlanDTO)."),
+      athlete_id: athleteIdField,
     },
-    async ({ body }) => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/events/apply-plan`,
+    async ({ body, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_apply_plan");
+      const data = await intervalsFetch(`/athlete/${target}/events/apply-plan`,
         { method: "POST", body: JSON.stringify(body) },
       );
       return ok(data);
@@ -2365,8 +2407,10 @@ export function registerIntervalsTools(
         .boolean()
         .optional()
         .describe("Tag all created/updated events with the same new plan_applied value"),
+      athlete_id: athleteIdField,
     },
-    async ({ events, upsert, upsertOnUid, updatePlanApplied }) => {
+    async ({ events, upsert, upsertOnUid, updatePlanApplied, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_create_events_bulk");
       // --- Structured-workout params per event (issue #164) ---
       // Validate + render ALL events first: a bad workout fails the whole
       // call before anything is written.
@@ -2645,7 +2689,7 @@ export function registerIntervalsTools(
         qs.set("updatePlanApplied", String(updatePlanApplied));
       const suffix = qs.toString() ? `?${qs}` : "";
       const data = await intervalsFetchWorkout(
-        `/athlete/${athlete()}/events/bulk${suffix}`,
+        `/athlete/${target}/events/bulk${suffix}`,
         { method: "POST", body: JSON.stringify(payloads) },
         "bulk create",
       );
@@ -2660,7 +2704,7 @@ export function registerIntervalsTools(
         hevyConnected: getHevyApiKey !== undefined,
       })) {
         log.info("events/create", {
-          athleteId: athlete(),
+          athleteId: target,
           eventId: entry.eventId,
           kind: entry.kind,
         });
@@ -2685,7 +2729,7 @@ export function registerIntervalsTools(
           .sort();
         if (dates.length > 0) {
           const listed = (await intervalsFetchWorkout(
-            `/athlete/${athlete()}/events?oldest=${dates[0]}&newest=${dates[dates.length - 1]}`,
+            `/athlete/${target}/events?oldest=${dates[0]}&newest=${dates[dates.length - 1]}`,
             {},
             "bulk verify list",
           )) as unknown;
@@ -2715,7 +2759,7 @@ export function registerIntervalsTools(
         const eventId = createdEvent.id as string | number;
         try {
           const fetched = (await intervalsFetchWorkout(
-            `/athlete/${athlete()}/events/${enc(eventId)}`,
+            `/athlete/${target}/events/${enc(eventId)}`,
             {},
             "bulk verify re-fetch",
             eventId,
@@ -2724,7 +2768,7 @@ export function registerIntervalsTools(
             fetched,
             refetch: () =>
               intervalsFetchWorkout(
-                `/athlete/${athlete()}/events/${enc(eventId)}`,
+                `/athlete/${target}/events/${enc(eventId)}`,
                 {},
                 "bulk verify refetch (retry)",
                 eventId,
@@ -2746,7 +2790,7 @@ export function registerIntervalsTools(
             (fetched.icu_training_load as number | undefined) !== plannedLoad
           ) {
             try {
-              await applyPlannedLoad(fetched, plannedLoad);
+              await applyPlannedLoad(fetched, plannedLoad, target);
             } catch (e) {
               loadFailures.push({
                 event_id: eventId,
@@ -2783,7 +2827,7 @@ export function registerIntervalsTools(
         const eventId = createdEvent.id as string | number;
         try {
           const fetched = (await intervalsFetchWorkout(
-            `/athlete/${athlete()}/events/${enc(eventId)}`,
+            `/athlete/${target}/events/${enc(eventId)}`,
             {},
             "bulk verify re-fetch",
             eventId,
@@ -3147,19 +3191,9 @@ export function registerIntervalsTools(
       athlete_id: athleteIdField,
     },
     async ({ athlete_id }) => {
-      const target = resolveAthleteId(athlete_id, athlete());
-      try {
-        const data = await intervalsFetch(`/athlete/${enc(target)}`);
-        if (isCoachTarget(athlete_id, athlete())) {
-          log.info("coach/target", {
-            targetAthleteId: target,
-            tool: "intervals_get_athlete",
-          });
-        }
-        return ok(data);
-      } catch (e) {
-        throw mapCoachAccessError(e, target);
-      }
+      const target = coachTarget(athlete_id, "intervals_get_athlete");
+      const data = await intervalsFetch(`/athlete/${enc(target)}`);
+      return ok(data);
     },
   );
 
@@ -3292,14 +3326,16 @@ export function registerIntervalsTools(
       start: z.string().optional().describe("Local ISO-8601 start"),
       end: z.string().optional().describe("Local ISO-8601 end"),
       tags: z.string().optional().describe("Comma-separated athlete tags"),
+      athlete_id: athleteIdField,
     },
-    async ({ start, end, tags }) => {
+    async ({ start, end, tags, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_get_athlete_summary");
       const qs = new URLSearchParams();
       if (start !== undefined) qs.set("start", start);
       if (end !== undefined) qs.set("end", end);
       if (tags !== undefined) qs.set("tags", tags);
       const suffix = qs.toString() ? `?${qs}` : "";
-      const data = await intervalsFetch(`/athlete/${athlete()}/athlete-summary${suffix}`,
+      const data = await intervalsFetch(`/athlete/${target}/athlete-summary${suffix}`,
       );
       return ok(data);
     },
@@ -3310,9 +3346,10 @@ export function registerIntervalsTools(
   server.tool(
     "intervals_list_sport_settings",
     "List all sport-settings entries for the athlete.",
-    {},
-    async () => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/sport-settings`);
+    { athlete_id: athleteIdField },
+    async ({ athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_list_sport_settings");
+      const data = await intervalsFetch(`/athlete/${target}/sport-settings`);
       return ok(data);
     },
   );
@@ -3367,9 +3404,10 @@ export function registerIntervalsTools(
   server.tool(
     "intervals_get_sport_settings",
     "Get a single sport-settings entry by id.",
-    { id: z.string().min(1) },
-    async ({ id }) => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/sport-settings/${enc(id)}`,
+    { id: z.string().min(1), athlete_id: athleteIdField },
+    async ({ id, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_get_sport_settings");
+      const data = await intervalsFetch(`/athlete/${target}/sport-settings/${enc(id)}`,
       );
       return ok(data);
     },
@@ -3451,9 +3489,10 @@ export function registerIntervalsTools(
   server.tool(
     "intervals_list_gear",
     "List the athlete's gear (bikes, shoes, etc.).",
-    {},
-    async () => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/gear`);
+    { athlete_id: athleteIdField },
+    async ({ athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_list_gear");
+      const data = await intervalsFetch(`/athlete/${target}/gear`);
       return ok(data);
     },
   );
@@ -3942,9 +3981,10 @@ export function registerIntervalsTools(
   server.tool(
     "intervals_get_fitness_model_events",
     "Get fitness/fatigue model events for the athlete.",
-    {},
-    async () => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/fitness-model-events`,
+    { athlete_id: athleteIdField },
+    async ({ athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_get_fitness_model_events");
+      const data = await intervalsFetch(`/athlete/${target}/fitness-model-events`,
       );
       return ok(data);
     },
