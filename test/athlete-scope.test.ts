@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   coachAccessDeniedMessage,
+  hevyRoutineNotForCoachMessage,
   isCoachTarget,
   resolveAthleteId,
 } from "../src/athlete-scope.ts";
@@ -37,6 +38,13 @@ test("coachAccessDeniedMessage: names the athlete and the Settings → Apps fix"
   assert.match(msg, /Settings → Apps/);
   assert.match(msg, /Your coaches/);
   assert.match(msg, /Nothing was read or written/);
+});
+
+test("hevyRoutineNotForCoachMessage: own-schedule-only, names the alternative", () => {
+  const msg = hevyRoutineNotForCoachMessage();
+  assert.match(msg, /only supported for your own schedule/);
+  assert.match(msg, /coached athlete/);
+  assert.match(msg, /structured workout/);
 });
 
 test("athleteIdField: accepts an id, rejects an empty string, optional", () => {

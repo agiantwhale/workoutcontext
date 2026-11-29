@@ -14,6 +14,7 @@ import {
 } from "./activity-intervals.js";
 import {
   coachAccessDeniedMessage,
+  hevyRoutineNotForCoachMessage,
   isCoachTarget,
   resolveAthleteId,
 } from "./athlete-scope.js";
@@ -1741,7 +1742,7 @@ export function registerIntervalsTools(
       .min(1)
       .optional()
       .describe(
-        "Schedule a Hevy routine as a strength event: pass the routine id (or a Hevy routine share URL). The server fetches the routine from Hevy, renders the prescription (prose + Exercise/Sets/Per Set/Weight/Muscles table) into the description, and stores the full prescription JSON in an HTML comment. Mutually exclusive with `workout`, `workout_doc`, and `description`. `type` defaults to WeightTraining and `external_id` defaults to `hevy-<routineId>`. `caption` is allowed as the prose. Planned load (`icu_training_load`) and duration (`moving_time`) stay caller-provided. Requires Hevy connected.",
+        "Schedule a Hevy routine as a strength event: pass the routine id (or a Hevy routine share URL). The server fetches the routine from Hevy, renders the prescription (prose + Exercise/Sets/Per Set/Weight/Muscles table) into the description, and stores the full prescription JSON in an HTML comment. Mutually exclusive with `workout`, `workout_doc`, and `description`. `type` defaults to WeightTraining and `external_id` defaults to `hevy-<routineId>`. `caption` is allowed as the prose. Planned load (`icu_training_load`) and duration (`moving_time`) stay caller-provided. Requires Hevy connected. Only for your own schedule: it is rejected when athlete_id targets a coached athlete — pass a structured workout (workout) for them instead.",
       ),
   };
 
@@ -1765,6 +1766,21 @@ export function registerIntervalsTools(
         ...rest
       } = input;
       const target = coachTarget(athlete_id, "intervals_create_event");
+      // A Hevy routine belongs to the caller's Hevy account — it cannot
+      // be scheduled on a coached athlete's calendar. Reject before any
+      // Hevy fetch so the error is the descriptive one, not a fetch
+      // failure.
+      if (
+        isCoachTarget(athlete_id, athlete()) &&
+        hevyRoutineIdRaw !== undefined
+      ) {
+        throw workoutError(
+          "WORKOUT_VALIDATION",
+          hevyRoutineNotForCoachMessage(),
+          { athlete_id: target, has_hevy_routine_id: true },
+          "Schedule the routine on your own calendar, or pass a structured workout (workout) for the coached athlete.",
+        );
+      }
       // --- Hevy-routine path (issue #169, Part 1) ---
       if (hevyRoutineIdRaw !== undefined) {
         if (workoutRaw !== undefined) {
@@ -2433,6 +2449,20 @@ export function registerIntervalsTools(
         try {
           // --- Hevy-routine path: same rules as intervals_create_event ---
           if (hevyRoutineIdRaw !== undefined) {
+            // A Hevy routine belongs to the caller's Hevy account — it
+            // cannot be scheduled on a coached athlete's calendar.
+            if (isCoachTarget(athlete_id, athlete())) {
+              throw workoutError(
+                "WORKOUT_VALIDATION",
+                hevyRoutineNotForCoachMessage(),
+                {
+                  index: i,
+                  athlete_id: target,
+                  has_hevy_routine_id: true,
+                },
+                "Schedule the routine on your own calendar, or pass a structured workout (workout) for the coached athlete.",
+              );
+            }
             if (workoutRaw !== undefined) {
               throw workoutError(
                 "WORKOUT_VALIDATION",
