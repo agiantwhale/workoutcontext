@@ -3165,7 +3165,7 @@ export function registerIntervalsTools(
 
   server.tool(
     "intervals_list_athletes",
-    "List athletes you can access through this connection: yourself, plus any athlete you coach or follow. Coached athletes cannot be enumerated under OAuth, so the list holds only yourself unless Intervals enables discovery — pass a coached athlete's id directly to a tool's athlete_id instead.",
+    "List athletes you can access through this connection: yourself, plus any athlete you coach or follow. If discovery is unavailable for this connection the list holds only yourself — pass a coached athlete's id directly to a tool's athlete_id instead.",
     {},
     async () => {
       const self = (await intervalsFetch(
@@ -3179,9 +3179,12 @@ export function registerIntervalsTools(
           can_write: true,
         },
       ];
-      // Upstream discovery (GET /api/v1/athletes) requires an API key and
-      // 401s under an OAuth bearer token, so this is best-effort: if it
-      // ever answers, project the entries down; otherwise stay self-only.
+      // Upstream discovery (GET /api/v1/athletes) requires an API key
+      // according to Intervals' forum post, and 401s under an OAuth bearer
+      // token — but it answered for the staging coach account (Nov 29,
+      // 2026), so this is best-effort: if it answers, project the entries
+      // down; otherwise stay self-only with a paste-the-id note.
+      let discoveryFailed = false;
       try {
         const listed = (await intervalsFetch(`/athletes`)) as unknown;
         if (Array.isArray(listed)) {
@@ -3201,11 +3204,16 @@ export function registerIntervalsTools(
           }
         }
       } catch {
-        // Discovery unavailable under OAuth — self-only stands.
+        // Discovery unavailable — self-only stands, with the note below.
+        discoveryFailed = true;
       }
       return ok({
         athletes,
-        note: "Coached athletes cannot be enumerated under OAuth. To act on a coached athlete, pass their id (e.g. i290753) to a tool's athlete_id parameter; the call fails clearly if you lack access.",
+        ...(discoveryFailed
+          ? {
+              note: "Coached athletes could not be enumerated for this connection. To act on a coached athlete, pass their id (e.g. i290753) to a tool's athlete_id parameter; the call fails clearly if you lack access.",
+            }
+          : {}),
       });
     },
   );
