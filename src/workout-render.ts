@@ -332,6 +332,50 @@ const targetSchema = z
   })
   .describe("Exactly one of zone/pct/watts/pace/ramp.");
 
+// Pace zones for a secondary pace target: 1-7 or a [lo,hi] range. No "SS"
+// (sweet spot is a power concept).
+const paceZoneValueSchema = z
+  .union(
+    [
+      z.number().int().min(1).max(7),
+      z.tuple([
+        z.number().int().min(1).max(7),
+        z.number().int().min(1).max(7),
+      ]),
+    ],
+    { error: "pace_zone must be 1-7 or a [lo,hi] range" },
+  )
+  .describe("Pace zone 1-7 or a [lo,hi] range.");
+
+// The secondary target: exactly one pace form, alongside a power or HR
+// primary. It is a second target on the step, not a second primary —
+// Intervals stores both and derives the step duration from the pace, while
+// the workout resolves to a single target (power/HR/pace) when performed or
+// exported, so only one target ever reaches a watch. Pace only for now;
+// other secondary kinds get their own key when needed, each with a live
+// parse probe first (verified Nov 30, 2026: power+pace and power+pace+
+// cadence all parse and store; COROS executes one).
+const secondaryTargetSchema = z
+  .object({
+    pace_pct: pctValueSchema.optional(),
+    pace_zone: paceZoneValueSchema.optional(),
+  })
+  .strict()
+  .superRefine((v, ctx) => {
+    const keys = ["pace_pct", "pace_zone"].filter(
+      (k) => (v as Record<string, unknown>)[k] !== undefined,
+    );
+    if (keys.length !== 1) {
+      ctx.addIssue({
+        code: "custom",
+        message: `secondary_target needs exactly one of pace_pct/pace_zone, got: ${keys.join(", ") || "(none)"}`,
+      });
+    }
+  })
+  .describe(
+    "Exactly one of pace_pct/pace_zone. A pace target alongside a power or HR primary — Intervals derives the step duration from it. E.g. {pace_pct: 75}.",
+  );
+
 const cadenceSchema = z.union(
   [
     z.number().int().positive(),
@@ -345,6 +389,7 @@ const workoutStepSchema = z
     distance: lengthSchema.optional(),
     duration: lengthSchema.optional(),
     target: targetSchema,
+    secondary_target: secondaryTargetSchema.optional(),
     type: z.enum(["work", "recovery"]).optional(),
     label: z.string().min(1).optional().describe("Single line, no newlines; {n} only inside a repeat block; must not contain a DSL-parseable token — any number, %, zone (Z1–Z7), or unit. E.g. write 'Near FTP', not '90% FTP'."),
     cadence: cadenceSchema.optional(),
@@ -449,6 +494,20 @@ export const workoutJsonSchema = z
               });
             }
           });
+        }
+        // Secondary pace target: only with a power or HR primary.
+        if (step.secondary_target !== undefined) {
+          if (metric === "pace") {
+            mismatch(
+              "secondary_target pace requires target_metric 'power' or 'hr', got 'pace' (with a pace primary, pct already is the pace target)",
+            );
+          }
+          if (t.pace !== undefined) {
+            mismatch("a pace primary cannot carry a pace secondary_target");
+          }
+          if (t.ramp !== undefined) {
+            mismatch("secondary_target cannot pair with a ramp primary");
+          }
         }
         // Label rules.
         if (step.label !== undefined) {
@@ -770,6 +829,19 @@ function renderTarget(
   return `ramp ${from.num}-${to.num}${from.unit}`;
 }
 
+function renderSecondaryTarget(
+  secondary: NonNullable<WorkoutStep["secondary_target"]>,
+): string {
+  if (secondary.pace_pct !== undefined) {
+    return renderPctValue(secondary.pace_pct, "pace");
+  }
+  const zone = secondary.pace_zone as number | [number, number];
+  if (Array.isArray(zone)) {
+    return `Z${zone[0]}-Z${zone[1]} Pace`;
+  }
+  return `Z${zone} Pace`;
+}
+
 function renderCadence(cadence: NonNullable<WorkoutStep["cadence"]>): string {
   if (Array.isArray(cadence)) return `${cadence[0]}-${cadence[1]}rpm`;
   return `${cadence}rpm`;
@@ -814,6 +886,9 @@ export function renderWorkoutDescription(
         line += `${step.label} `;
       }
       line += `${renderLength(step)} ${renderTarget(step.target, normalized.target_metric)}`;
+      if (step.secondary_target !== undefined) {
+        line += ` ${renderSecondaryTarget(step.secondary_target)}`;
+      }
       if (step.cadence !== undefined) {
         line += ` ${renderCadence(step.cadence)}`;
       }
