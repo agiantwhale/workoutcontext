@@ -1095,3 +1095,15 @@ export const chatMessageFields = {
   name: z.string().nullable().optional(),
   seen: z.boolean().nullable().optional(),
 };
+
+// Optional athlete_id for coach access (Option A): the athlete a call
+// targets instead of the authenticated athlete. Spread into a tool's
+// params object as `{ athlete_id: athleteIdField }`.
+export const athleteIdField = z
+  .string()
+  .min(1)
+  .optional()
+  .describe(
+    "Athlete id (e.g. i290753) of an athlete you coach or follow, to read or write their data instead of your own. " +
+      "Omit it to act on your own account. The athlete must have accepted you as their coach and enabled app access for coaches in Settings → Apps, or the call fails with a clear access error — it never silently acts on your own account.",
+  );

@@ -13,6 +13,12 @@ import {
   validateActivityIntervalWrites,
 } from "./activity-intervals.js";
 import {
+  coachAccessDeniedMessage,
+  hevyRoutineNotForCoachMessage,
+  isCoachTarget,
+  resolveAthleteId,
+} from "./athlete-scope.js";
+import {
   deriveLabelSpec,
   deriveLapLabelSpec,
   extractStreams,
@@ -33,6 +39,7 @@ import {
   activityMessageFields,
   activityStreamFields,
   applyPlanFields,
+  athleteIdField,
   athleteRouteFields,
   athleteUpdateFields,
   chatMessageFields,
@@ -200,6 +207,31 @@ export class IntervalsHttpError extends Error {
     this.path = path;
     this.body = body;
   }
+}
+
+// Coach access (Option A): map an Intervals 403 on a call that named a
+// different athlete to a clear access error naming the athlete and the
+// fix. Called from the tools/call wrapper in src/index.ts, which sees
+// every tool call's args — one place covers every threaded tool, present
+// and future. Any other error passes through unchanged; the wrapper logs
+// the original error first, so the raw 403 stays in the logs.
+export function mapCoachCallError(
+  e: unknown,
+  callArgs: unknown,
+  sessionAthleteId: string | undefined,
+): unknown {
+  const target = (callArgs as Record<string, unknown> | null)?.athlete_id;
+  if (
+    typeof target === "string" &&
+    target.trim() !== "" &&
+    sessionAthleteId !== undefined &&
+    target.trim() !== sessionAthleteId &&
+    e instanceof IntervalsHttpError &&
+    e.status === 403
+  ) {
+    return new Error(coachAccessDeniedMessage(target.trim()));
+  }
+  return e;
 }
 
 // === Shared Intervals client + labeler flow (webhook fan-out + MCP tool) ===
@@ -552,6 +584,19 @@ export function registerIntervalsTools(
   const athlete = () => resolvedAthleteId;
   const log = opts?.log ?? createLogger(UNKNOWN_USER_ID);
 
+  // Coach access (Option A): resolve a call's target athlete and log the
+  // targeting on entry, so a coach action is distinguishable from a
+  // self action in the logs. Returns the target id for the handler's
+  // paths. A 403 on the target is mapped centrally — see
+  // mapCoachCallError, applied by the tools/call wrapper in src/index.ts.
+  function coachTarget(athleteId: string | undefined, tool: string): string {
+    const target = resolveAthleteId(athleteId, athlete());
+    if (isCoachTarget(athleteId, athlete())) {
+      log.info("coach/target", { targetAthleteId: target, tool });
+    }
+    return target;
+  }
+
   const intervalsFetch = createIntervalsFetch(getAccessToken);
 
   // Workout-JSON path (issue #164): wrap intervalsFetch so upstream
@@ -600,15 +645,18 @@ export function registerIntervalsTools(
 
   // Follow-up load override (create-then-update pattern): PUT the full
   // bundle with the planned load, re-fetch, and confirm it stuck.
+  // `target` is the athlete the load applies to — defaults to self; the
+  // coach paths (create/update event, bulk) pass their resolved target.
   async function applyPlannedLoad(
     event: Record<string, unknown>,
     plannedLoad: number,
+    target: string = athlete(),
   ): Promise<Record<string, unknown>> {
     const eventId = event.id as string | number;
     const bundle = eventPutBundle(event);
     bundle.icu_training_load = plannedLoad;
     try {
-      await intervalsFetch(`/athlete/${athlete()}/events/${enc(eventId)}`, {
+      await intervalsFetch(`/athlete/${target}/events/${enc(eventId)}`, {
         method: "PUT",
         body: JSON.stringify(bundle),
       });
@@ -625,7 +673,7 @@ export function registerIntervalsTools(
       );
     }
     const refetched = (await intervalsFetchWorkout(
-      `/athlete/${athlete()}/events/${enc(eventId)}`,
+      `/athlete/${target}/events/${enc(eventId)}`,
       {},
       "load override re-fetch",
       eventId,
@@ -654,9 +702,10 @@ export function registerIntervalsTools(
   server.tool(
     "intervals_list_activities",
     "List the athlete's activities in a date range (oldest..newest, YYYY-MM-DD).",
-    DateRange,
-    async ({ oldest, newest }) => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/activities?oldest=${oldest}&newest=${newest}`,
+    { ...DateRange, athlete_id: athleteIdField },
+    async ({ oldest, newest, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_list_activities");
+      const data = await intervalsFetch(`/athlete/${target}/activities?oldest=${oldest}&newest=${newest}`,
       );
       return ok(data);
     },
@@ -666,8 +715,9 @@ export function registerIntervalsTools(
     "intervals_get_activity",
     "Fetch a single Intervals.ICU activity by activity id (e.g. 'i123456789'). This is NOT a calendar event id — numeric calendar event ids live under intervals_get_event and link to activities via paired_event_id." +
       " TIP: for interval data (icu_intervals, icu_groups) without a second round-trip, call intervals_get_activities with ids set to this id and intervals:true.",
-    { activityId: z.string().min(1) },
-    async ({ activityId }) => {
+    { activityId: z.string().min(1) , athlete_id: athleteIdField},
+    async ({ activityId, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_get_activity");
       try {
         const data = await intervalsFetch(`/activity/${enc(activityId)}`);
         return ok(data);
@@ -677,7 +727,7 @@ export function registerIntervalsTools(
         // A calendar event id passed here 404s. Probe the events endpoint so
         // the error can name the id space instead of a bare "not found".
         try {
-          await intervalsFetch(`/athlete/${athlete()}/events/${enc(activityId)}`);
+          await intervalsFetch(`/athlete/${target}/events/${enc(activityId)}`);
           throw new Error(
             `No activity with id '${activityId}' — but a calendar event with that id exists. ` +
               `Calendar event ids are not activity ids: fetch the event via intervals_get_event and follow its paired_activity_id, ` +
@@ -703,12 +753,14 @@ export function registerIntervalsTools(
         .boolean()
         .optional()
         .describe("Include interval data (icu_intervals and icu_groups fields)"),
+      athlete_id: athleteIdField,
     },
-    async ({ ids, intervals }) => {
+    async ({ ids, intervals, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_get_activities");
       const qs = new URLSearchParams();
       if (intervals !== undefined) qs.set("intervals", String(intervals));
       const suffix = qs.toString() ? `?${qs}` : "";
-      const data = await intervalsFetch(`/athlete/${athlete()}/activities/${enc(ids)}${suffix}`,
+      const data = await intervalsFetch(`/athlete/${target}/activities/${enc(ids)}${suffix}`,
       );
       return ok(data);
     },
@@ -725,12 +777,14 @@ export function registerIntervalsTools(
         .max(200)
         .optional()
         .describe("Max results to return — Intervals caps activity search at 200"),
+      athlete_id: athleteIdField,
     },
-    async ({ q, limit }) => {
+    async ({ q, limit, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_search_activities");
       const qs = new URLSearchParams();
       qs.set("q", q);
       if (limit !== undefined) qs.set("limit", String(limit));
-      const data = await intervalsFetch(`/athlete/${athlete()}/activities/search?${qs}`,
+      const data = await intervalsFetch(`/athlete/${target}/activities/search?${qs}`,
       );
       return ok(data);
     },
@@ -747,12 +801,14 @@ export function registerIntervalsTools(
         .max(200)
         .optional()
         .describe("Max results to return — Intervals caps activity search at 200"),
+      athlete_id: athleteIdField,
     },
-    async ({ q, limit }) => {
+    async ({ q, limit, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_search_activities_full");
       const qs = new URLSearchParams();
       qs.set("q", q);
       if (limit !== undefined) qs.set("limit", String(limit));
-      const data = await intervalsFetch(`/athlete/${athlete()}/activities/search-full?${qs}`,
+      const data = await intervalsFetch(`/athlete/${target}/activities/search-full?${qs}`,
       );
       return ok(data);
     },
@@ -773,13 +829,16 @@ export function registerIntervalsTools(
       minReps: z.number().int().optional(),
       maxReps: z.number().int().optional(),
       limit: z.number().int().optional(),
+      athlete_id: athleteIdField,
     },
     async (input) => {
+      const { athlete_id, ...rest } = input;
       const qs = new URLSearchParams();
-      for (const [k, v] of Object.entries(input)) {
+      const target = coachTarget(athlete_id, "intervals_search_activity_intervals");
+      for (const [k, v] of Object.entries(rest)) {
         if (v !== undefined) qs.set(k, queryValue(k, v));
       }
-      const data = await intervalsFetch(`/athlete/${athlete()}/activities/interval-search?${qs}`,
+      const data = await intervalsFetch(`/athlete/${target}/activities/interval-search?${qs}`,
       );
       return ok(data);
     },
@@ -792,13 +851,15 @@ export function registerIntervalsTools(
       activity_id: z.string().min(1).describe("The activity at the center"),
       route_id: z.number().int().optional().describe("Restrict to activities on this route"),
       limit: z.number().int().optional().describe("Max activities to return (default 30)"),
+      athlete_id: athleteIdField,
     },
-    async ({ activity_id, route_id, limit }) => {
+    async ({ activity_id, route_id, limit, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_get_activities_around");
       const qs = new URLSearchParams();
       qs.set("activity_id", activity_id);
       if (route_id !== undefined) qs.set("route_id", String(route_id));
       if (limit !== undefined) qs.set("limit", String(limit));
-      const data = await intervalsFetch(`/athlete/${athlete()}/activities-around?${qs}`,
+      const data = await intervalsFetch(`/athlete/${target}/activities-around?${qs}`,
       );
       return ok(data);
     },
@@ -817,9 +878,11 @@ export function registerIntervalsTools(
             "other field from the Activity schema in the Intervals.ICU " +
             "OpenAPI spec passes through unchanged.",
         ),
+      athlete_id: athleteIdField,
     },
-    async ({ body }) => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/activities/manual`, {
+    async ({ body, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_create_manual_activity");
+      const data = await intervalsFetch(`/athlete/${target}/activities/manual`, {
         method: "POST",
         body: JSON.stringify(body),
       });
@@ -835,9 +898,11 @@ export function registerIntervalsTools(
       activities: z
         .array(z.object({ ...manualActivityCreateFields }).passthrough())
         .describe("Array of manual Activity objects."),
+      athlete_id: athleteIdField,
     },
-    async ({ activities }) => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/activities/manual/bulk`,
+    async ({ activities, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_create_manual_activities_bulk");
+      const data = await intervalsFetch(`/athlete/${target}/activities/manual/bulk`,
         { method: "POST", body: JSON.stringify(activities) },
       );
       return ok(data);
@@ -863,8 +928,10 @@ export function registerIntervalsTools(
             "other field from the Activity schema in the Intervals.ICU " +
             "OpenAPI spec passes through unchanged.",
         ),
+      athlete_id: athleteIdField,
     },
-    async ({ activityId, body }) => {
+    async ({ activityId, body, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_update_activity");
       // Guard 1: flat gear_id never reaches Intervals — reject with the
       // correct shape up front.
       const shapeError = findActivityUpdateBodyError(body);
@@ -882,7 +949,7 @@ export function registerIntervalsTools(
         let gearList: unknown = null;
         let gearListOk = false;
         try {
-          gearList = await intervalsFetch(`/athlete/${athlete()}/gear`);
+          gearList = await intervalsFetch(`/athlete/${target}/gear`);
           gearListOk = true;
         } catch {
           // Fail open: do not block a legitimate update on a flaky lookup.
@@ -1106,11 +1173,12 @@ export function registerIntervalsTools(
   server.tool(
     "intervals_label_activity_from_plan",
     "Label an activity's intervals from its linked planned workout, respecting the watch's laps. The activity's detected intervals (the laps the watch recorded — a lap press ends the current interval) are the structure: each lap gets the (type, label) of the plan step in the same position — the Nth lap is the Nth plan step — from the stored structured workout JSON. Time past the plan is always recovery — merged into the final recovery interval when the last plan step is recovery, otherwise a new recovery interval. When the activity has no detected intervals, the spec is built from the plan instead; unresolvable plans abort without writing.",
-    { activityId: z.string().min(1) },
-    async ({ activityId }) => {
+    { activityId: z.string().min(1) , athlete_id: athleteIdField},
+    async ({ activityId, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_label_activity_from_plan");
       // Shared flow (module level) — the webhook fan-out calls the same
       // function with a server-side fetch.
-      return ok(await runLabelActivityFromPlan(intervalsFetch, athlete(), activityId));
+      return ok(await runLabelActivityFromPlan(intervalsFetch, target, activityId));
     },
   );
 
@@ -1425,9 +1493,10 @@ export function registerIntervalsTools(
   server.tool(
     "intervals_get_wellness",
     "Wellness entries (HRV, RHR, sleep, weight, etc.) for a date range.",
-    DateRange,
-    async ({ oldest, newest }) => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/wellness?oldest=${oldest}&newest=${newest}`,
+    { ...DateRange, athlete_id: athleteIdField },
+    async ({ oldest, newest, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_get_wellness");
+      const data = await intervalsFetch(`/athlete/${target}/wellness?oldest=${oldest}&newest=${newest}`,
       );
       return ok(data);
     },
@@ -1436,9 +1505,10 @@ export function registerIntervalsTools(
   server.tool(
     "intervals_get_wellness_for_date",
     "Get the wellness entry for a single date (YYYY-MM-DD).",
-    { date: z.string().describe("YYYY-MM-DD") },
-    async ({ date }) => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/wellness/${enc(date)}`,
+    { date: z.string().describe("YYYY-MM-DD") , athlete_id: athleteIdField},
+    async ({ date, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_get_wellness_for_date");
+      const data = await intervalsFetch(`/athlete/${target}/wellness/${enc(date)}`,
       );
       return ok(data);
     },
@@ -1450,10 +1520,12 @@ export function registerIntervalsTools(
     {
       date: z.string().describe("YYYY-MM-DD"),
       ...wellnessFields,
+      athlete_id: athleteIdField,
     },
-    async ({ date, ...fields }) => {
+    async ({ date, athlete_id, ...fields }) => {
+      const target = coachTarget(athlete_id, "intervals_log_wellness");
       const body = { id: date, ...fields };
-      const data = await intervalsFetch(`/athlete/${athlete()}/wellness/${date}`, {
+      const data = await intervalsFetch(`/athlete/${target}/wellness/${date}`, {
         method: "PUT",
         body: JSON.stringify(body),
       });
@@ -1471,9 +1543,11 @@ export function registerIntervalsTools(
         .describe(
           "Wellness fields to update for the date in `id` (YYYY-MM-DD). See `Wellness` schema in the Intervals.ICU OpenAPI spec.",
         ),
+      athlete_id: athleteIdField,
     },
-    async ({ body }) => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/wellness`, {
+    async ({ body, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_update_wellness");
+      const data = await intervalsFetch(`/athlete/${target}/wellness`, {
         method: "PUT",
         body: JSON.stringify(body),
       });
@@ -1490,9 +1564,11 @@ export function registerIntervalsTools(
         .describe(
           "Array of wellness entries — each needs `id` (the date, YYYY-MM-DD) plus any of the common fields (restingHR, hrv, weight, sleepSecs, sleepQuality, fatigue, stress, mood, motivation, soreness, comments); any other Wellness field passes through as-is.",
         ),
+      athlete_id: athleteIdField,
     },
-    async ({ entries }) => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/wellness-bulk`, {
+    async ({ entries, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_update_wellness_bulk");
+      const data = await intervalsFetch(`/athlete/${target}/wellness-bulk`, {
         method: "PUT",
         body: JSON.stringify(entries),
       });
@@ -1519,12 +1595,14 @@ export function registerIntervalsTools(
         .describe(
           "Only return events in these categories (e.g. ['NOTE']). Omit to return all categories.",
         ),
+      athlete_id: athleteIdField,
     },
-    async ({ oldest, newest, include_workout_doc, category }) => {
+    async ({ oldest, newest, include_workout_doc, category, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_list_events");
       const suffix =
         category !== undefined ? `&category=${category.join(",")}` : "";
       const data = await intervalsFetch(
-        `/athlete/${athlete()}/events?oldest=${oldest}&newest=${newest}${suffix}`,
+        `/athlete/${target}/events?oldest=${oldest}&newest=${newest}${suffix}`,
       );
       if (!Array.isArray(data)) return ok(data);
       return ok(
@@ -1688,7 +1766,7 @@ export function registerIntervalsTools(
       .min(1)
       .optional()
       .describe(
-        "Schedule a Hevy routine as a strength event: pass the routine id (or a Hevy routine share URL). The server fetches the routine from Hevy, renders the prescription (prose + Exercise/Sets/Per Set/Weight/Muscles table) into the description, and stores the full prescription JSON in an HTML comment. Mutually exclusive with `workout`, `workout_doc`, and `description`. `type` defaults to WeightTraining and `external_id` defaults to `hevy-<routineId>`. `caption` is allowed as the prose. Planned load (`icu_training_load`) and duration (`moving_time`) stay caller-provided. Requires Hevy connected.",
+        "Schedule a Hevy routine as a strength event: pass the routine id (or a Hevy routine share URL). The server fetches the routine from Hevy, renders the prescription (prose + Exercise/Sets/Per Set/Weight/Muscles table) into the description, and stores the full prescription JSON in an HTML comment. Mutually exclusive with `workout`, `workout_doc`, and `description`. `type` defaults to WeightTraining and `external_id` defaults to `hevy-<routineId>`. `caption` is allowed as the prose. Planned load (`icu_training_load`) and duration (`moving_time`) stay caller-provided. Requires Hevy connected. Only for your own schedule: it is rejected when athlete_id targets a coached athlete — pass a structured workout (workout) for them instead.",
       ),
   };
 
@@ -1701,14 +1779,32 @@ export function registerIntervalsTools(
       ...EventInputShape,
       ...WorkoutParamsShape,
       ...HevyRoutineParamsShape,
+      athlete_id: athleteIdField,
     },
     async (input) => {
       const {
         workout: workoutRaw,
         caption,
         hevy_routine_id: hevyRoutineIdRaw,
+        athlete_id,
         ...rest
       } = input;
+      const target = coachTarget(athlete_id, "intervals_create_event");
+      // A Hevy routine belongs to the caller's Hevy account — it cannot
+      // be scheduled on a coached athlete's calendar. Reject before any
+      // Hevy fetch so the error is the descriptive one, not a fetch
+      // failure.
+      if (
+        isCoachTarget(athlete_id, athlete()) &&
+        hevyRoutineIdRaw !== undefined
+      ) {
+        throw workoutError(
+          "WORKOUT_VALIDATION",
+          hevyRoutineNotForCoachMessage(),
+          { athlete_id: target, has_hevy_routine_id: true },
+          "Schedule the routine on your own calendar, or pass a structured workout (workout) for the coached athlete.",
+        );
+      }
       // --- Hevy-routine path (issue #169, Part 1) ---
       if (hevyRoutineIdRaw !== undefined) {
         if (workoutRaw !== undefined) {
@@ -1773,7 +1869,7 @@ export function registerIntervalsTools(
           external_id: rest.external_id ?? `hevy-${routineId}`,
         };
         const created = (await intervalsFetchWorkout(
-          `/athlete/${athlete()}/events`,
+          `/athlete/${target}/events`,
           { method: "POST", body: JSON.stringify(payload) },
           "create",
         )) as Record<string, unknown>;
@@ -1787,7 +1883,7 @@ export function registerIntervalsTools(
           );
         }
         const fetched = (await intervalsFetchWorkout(
-          `/athlete/${athlete()}/events/${enc(eventId as string | number)}`,
+          `/athlete/${target}/events/${enc(eventId as string | number)}`,
           {},
           "verify re-fetch",
           eventId as string | number,
@@ -1800,7 +1896,7 @@ export function registerIntervalsTools(
         return ok({ ...fetched, hevy_routine: stored, verified });
       }
       if (workoutRaw === undefined && caption === undefined) {
-        const data = await intervalsFetch(`/athlete/${athlete()}/events`, {
+        const data = await intervalsFetch(`/athlete/${target}/events`, {
           method: "POST",
           body: JSON.stringify(rest),
         });
@@ -1818,7 +1914,7 @@ export function registerIntervalsTools(
           hevyConnected: getHevyApiKey !== undefined,
         })) {
           log.info("events/create", {
-            athleteId: athlete(),
+            athleteId: target,
             eventId: String(createdId ?? "?"),
             kind,
           });
@@ -1910,7 +2006,7 @@ export function registerIntervalsTools(
       delete payload.moving_time;
       if (plannedLoad !== undefined) delete payload.icu_training_load;
       const created = (await intervalsFetchWorkout(
-        `/athlete/${athlete()}/events`,
+        `/athlete/${target}/events`,
         { method: "POST", body: JSON.stringify(payload) },
         "create",
       )) as Record<string, unknown>;
@@ -1924,7 +2020,7 @@ export function registerIntervalsTools(
         );
       }
       const fetched = (await intervalsFetchWorkout(
-        `/athlete/${athlete()}/events/${enc(eventId as string | number)}`,
+        `/athlete/${target}/events/${enc(eventId as string | number)}`,
         {},
         "verify re-fetch",
         eventId as string | number,
@@ -1933,7 +2029,7 @@ export function registerIntervalsTools(
         fetched,
         refetch: () =>
           intervalsFetchWorkout(
-            `/athlete/${athlete()}/events/${enc(eventId as string | number)}`,
+            `/athlete/${target}/events/${enc(eventId as string | number)}`,
             {},
             "verify refetch (retry)",
             eventId as string | number,
@@ -1950,7 +2046,7 @@ export function registerIntervalsTools(
       });
       let finalEvent = fetched;
       if (plannedLoad !== undefined) {
-        finalEvent = await applyPlannedLoad(fetched, plannedLoad);
+        finalEvent = await applyPlannedLoad(fetched, plannedLoad, target);
       }
       return ok({ ...finalEvent, workout: stored, verified });
     },
@@ -1966,8 +2062,10 @@ export function registerIntervalsTools(
       ...EventInputShape,
       ...WorkoutParamsShape,
       ...WorkoutPatchShape,
+      athlete_id: athleteIdField,
     },
-    async ({ eventId, ...input }) => {
+    async ({ eventId, athlete_id, ...input }) => {
+      const target = coachTarget(athlete_id, "intervals_update_event");
       const {
         workout: workoutRaw,
         workout_patch: patchRaw,
@@ -1979,7 +2077,7 @@ export function registerIntervalsTools(
         patchRaw === undefined &&
         caption === undefined
       ) {
-        const data = await intervalsFetch(`/athlete/${athlete()}/events/${enc(eventId)}`,
+        const data = await intervalsFetch(`/athlete/${target}/events/${enc(eventId)}`,
           { method: "PUT", body: JSON.stringify(rest) },
         );
         return ok(data);
@@ -2032,7 +2130,7 @@ export function registerIntervalsTools(
       // excludes it and Intervals derives it from the workout, so a
       // caller-supplied value is silently dropped (Nov 18, 2026).
       const current = (await intervalsFetchWorkout(
-        `/athlete/${athlete()}/events/${enc(eventId)}`,
+        `/athlete/${target}/events/${enc(eventId)}`,
         {},
         "fetch current event",
         eventId,
@@ -2139,13 +2237,13 @@ export function registerIntervalsTools(
       bundle.description = description;
       bundle.type = rest.type ?? stored.sport;
       await intervalsFetchWorkout(
-        `/athlete/${athlete()}/events/${enc(eventId)}`,
+        `/athlete/${target}/events/${enc(eventId)}`,
         { method: "PUT", body: JSON.stringify(bundle) },
         "update",
         eventId,
       );
       const fetched = (await intervalsFetchWorkout(
-        `/athlete/${athlete()}/events/${enc(eventId)}`,
+        `/athlete/${target}/events/${enc(eventId)}`,
         {},
         "verify re-fetch",
         eventId,
@@ -2154,7 +2252,7 @@ export function registerIntervalsTools(
         fetched,
         refetch: () =>
           intervalsFetchWorkout(
-            `/athlete/${athlete()}/events/${enc(eventId)}`,
+            `/athlete/${target}/events/${enc(eventId)}`,
             {},
             "verify refetch (retry)",
             eventId,
@@ -2166,7 +2264,7 @@ export function registerIntervalsTools(
           log.info(
             "verify/refetch",
             { eventId },
-            verifyRefetchNote(error, { eventId, ...input }),
+            verifyRefetchNote(error, { eventId, athlete_id, ...input }),
           ),
       });
       let finalEvent = fetched;
@@ -2174,7 +2272,7 @@ export function registerIntervalsTools(
         plannedLoad !== undefined &&
         (fetched.icu_training_load as number | undefined) !== plannedLoad
       ) {
-        finalEvent = await applyPlannedLoad(fetched, plannedLoad);
+        finalEvent = await applyPlannedLoad(fetched, plannedLoad, target);
       }
       return ok({ ...finalEvent, workout: finalStored, verified });
     },
@@ -2183,9 +2281,10 @@ export function registerIntervalsTools(
   server.tool(
     "intervals_delete_event",
     "Delete a calendar event by id. Pass the id as a string (e.g. \"127846599\"); raw numbers are coerced.",
-    { eventId: z.coerce.string().min(1) },
-    async ({ eventId }) => {
-      await intervalsFetch(`/athlete/${athlete()}/events/${enc(eventId)}`, {
+    { eventId: z.coerce.string().min(1), athlete_id: athleteIdField },
+    async ({ eventId, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_delete_event");
+      await intervalsFetch(`/athlete/${target}/events/${enc(eventId)}`, {
         method: "DELETE",
       });
       return ok({ deleted: eventId });
@@ -2195,9 +2294,10 @@ export function registerIntervalsTools(
   server.tool(
     "intervals_get_event",
     "Fetch a single calendar event by numeric id. If the event was created with the `workout` JSON param, the stored workout is returned as a `workout` field; if it was created with `hevy_routine_id`, the stored prescription is returned as a `hevy_routine` field (both extracted from the HTML comment in the description).",
-    { eventId: z.number().int() },
-    async ({ eventId }) => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/events/${enc(eventId)}`,
+    { eventId: z.number().int(), athlete_id: athleteIdField },
+    async ({ eventId, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_get_event");
+      const data = await intervalsFetch(`/athlete/${target}/events/${enc(eventId)}`,
       );
       return ok(attachWorkout(data));
     },
@@ -2212,9 +2312,11 @@ export function registerIntervalsTools(
         .string()
         .optional()
         .describe("Extension including dot (e.g. '.zwo'); empty for default JSON"),
+      athlete_id: athleteIdField,
     },
-    async ({ eventId, ext }) => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/events/${enc(eventId)}/download${ext ?? ""}`,
+    async ({ eventId, ext, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_download_event");
+      const data = await intervalsFetch(`/athlete/${target}/events/${enc(eventId)}/download${ext ?? ""}`,
       );
       return ok(data);
     },
@@ -2223,9 +2325,10 @@ export function registerIntervalsTools(
   server.tool(
     "intervals_mark_event_done",
     "Mark a planned event as completed.",
-    { eventId: z.number().int() },
-    async ({ eventId }) => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/events/${enc(eventId)}/mark-done`,
+    { eventId: z.number().int() , athlete_id: athleteIdField},
+    async ({ eventId, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_mark_event_done");
+      const data = await intervalsFetch(`/athlete/${target}/events/${enc(eventId)}/mark-done`,
         { method: "POST" },
       );
       return ok(data);
@@ -2244,10 +2347,12 @@ export function registerIntervalsTools(
         .describe(
           "Flags to apply to every event in the range. Only these two fields are applied by Intervals; anything else is rejected.",
         ),
+      athlete_id: athleteIdField,
     },
-    async ({ oldest, newest, body }) => {
+    async ({ oldest, newest, body, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_update_events_in_range");
       const qs = new URLSearchParams({ oldest, newest });
-      const data = await intervalsFetch(`/athlete/${athlete()}/events?${qs}`, {
+      const data = await intervalsFetch(`/athlete/${target}/events?${qs}`, {
         method: "PUT",
         body: JSON.stringify(body),
       });
@@ -2267,8 +2372,10 @@ export function registerIntervalsTools(
         .describe(
           "Event categories to delete — an array (e.g. ['WORKOUT','NOTE']) or a comma-separated string ('WORKOUT,NOTE').",
         ),
+      athlete_id: athleteIdField,
     },
-    async ({ oldest, newest, createdById, category }) => {
+    async ({ oldest, newest, createdById, category, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_delete_events_in_range");
       const qs = new URLSearchParams();
       qs.set("oldest", oldest);
       qs.set(
@@ -2277,7 +2384,7 @@ export function registerIntervalsTools(
       );
       if (newest !== undefined) qs.set("newest", newest);
       if (createdById !== undefined) qs.set("createdById", createdById);
-      const data = await intervalsFetch(`/athlete/${athlete()}/events?${qs}`, {
+      const data = await intervalsFetch(`/athlete/${target}/events?${qs}`, {
         method: "DELETE",
       });
       return ok(data);
@@ -2292,9 +2399,11 @@ export function registerIntervalsTools(
         .object(applyPlanFields)
         .passthrough()
         .describe("Plan application fields (ApplyPlanDTO)."),
+      athlete_id: athleteIdField,
     },
-    async ({ body }) => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/events/apply-plan`,
+    async ({ body, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_apply_plan");
+      const data = await intervalsFetch(`/athlete/${target}/events/apply-plan`,
         { method: "POST", body: JSON.stringify(body) },
       );
       return ok(data);
@@ -2304,9 +2413,10 @@ export function registerIntervalsTools(
   server.tool(
     "intervals_apply_plan_changes",
     "Apply pending plan-driven changes to existing events on the athlete's calendar.",
-    {},
-    async () => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/apply-plan-changes`,
+    { athlete_id: athleteIdField },
+    async ({ athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_apply_plan_changes");
+      const data = await intervalsFetch(`/athlete/${target}/apply-plan-changes`,
         { method: "PUT" },
       );
       return ok(data);
@@ -2345,8 +2455,10 @@ export function registerIntervalsTools(
         .boolean()
         .optional()
         .describe("Tag all created/updated events with the same new plan_applied value"),
+      athlete_id: athleteIdField,
     },
-    async ({ events, upsert, upsertOnUid, updatePlanApplied }) => {
+    async ({ events, upsert, upsertOnUid, updatePlanApplied, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_create_events_bulk");
       // --- Structured-workout params per event (issue #164) ---
       // Validate + render ALL events first: a bad workout fails the whole
       // call before anything is written.
@@ -2369,6 +2481,20 @@ export function registerIntervalsTools(
         try {
           // --- Hevy-routine path: same rules as intervals_create_event ---
           if (hevyRoutineIdRaw !== undefined) {
+            // A Hevy routine belongs to the caller's Hevy account — it
+            // cannot be scheduled on a coached athlete's calendar.
+            if (isCoachTarget(athlete_id, athlete())) {
+              throw workoutError(
+                "WORKOUT_VALIDATION",
+                hevyRoutineNotForCoachMessage(),
+                {
+                  index: i,
+                  athlete_id: target,
+                  has_hevy_routine_id: true,
+                },
+                "Schedule the routine on your own calendar, or pass a structured workout (workout) for the coached athlete.",
+              );
+            }
             if (workoutRaw !== undefined) {
               throw workoutError(
                 "WORKOUT_VALIDATION",
@@ -2625,7 +2751,7 @@ export function registerIntervalsTools(
         qs.set("updatePlanApplied", String(updatePlanApplied));
       const suffix = qs.toString() ? `?${qs}` : "";
       const data = await intervalsFetchWorkout(
-        `/athlete/${athlete()}/events/bulk${suffix}`,
+        `/athlete/${target}/events/bulk${suffix}`,
         { method: "POST", body: JSON.stringify(payloads) },
         "bulk create",
       );
@@ -2640,7 +2766,7 @@ export function registerIntervalsTools(
         hevyConnected: getHevyApiKey !== undefined,
       })) {
         log.info("events/create", {
-          athleteId: athlete(),
+          athleteId: target,
           eventId: entry.eventId,
           kind: entry.kind,
         });
@@ -2665,7 +2791,7 @@ export function registerIntervalsTools(
           .sort();
         if (dates.length > 0) {
           const listed = (await intervalsFetchWorkout(
-            `/athlete/${athlete()}/events?oldest=${dates[0]}&newest=${dates[dates.length - 1]}`,
+            `/athlete/${target}/events?oldest=${dates[0]}&newest=${dates[dates.length - 1]}`,
             {},
             "bulk verify list",
           )) as unknown;
@@ -2695,7 +2821,7 @@ export function registerIntervalsTools(
         const eventId = createdEvent.id as string | number;
         try {
           const fetched = (await intervalsFetchWorkout(
-            `/athlete/${athlete()}/events/${enc(eventId)}`,
+            `/athlete/${target}/events/${enc(eventId)}`,
             {},
             "bulk verify re-fetch",
             eventId,
@@ -2704,7 +2830,7 @@ export function registerIntervalsTools(
             fetched,
             refetch: () =>
               intervalsFetchWorkout(
-                `/athlete/${athlete()}/events/${enc(eventId)}`,
+                `/athlete/${target}/events/${enc(eventId)}`,
                 {},
                 "bulk verify refetch (retry)",
                 eventId,
@@ -2726,7 +2852,7 @@ export function registerIntervalsTools(
             (fetched.icu_training_load as number | undefined) !== plannedLoad
           ) {
             try {
-              await applyPlannedLoad(fetched, plannedLoad);
+              await applyPlannedLoad(fetched, plannedLoad, target);
             } catch (e) {
               loadFailures.push({
                 event_id: eventId,
@@ -2763,7 +2889,7 @@ export function registerIntervalsTools(
         const eventId = createdEvent.id as string | number;
         try {
           const fetched = (await intervalsFetchWorkout(
-            `/athlete/${athlete()}/events/${enc(eventId)}`,
+            `/athlete/${target}/events/${enc(eventId)}`,
             {},
             "bulk verify re-fetch",
             eventId,
@@ -2851,9 +2977,11 @@ export function registerIntervalsTools(
         .describe(
           "Array of `DoomedEvent` objects per the Intervals.ICU OpenAPI spec. Each item: `{ id }` or `{ external_id }` (at least one required).",
         ),
+      athlete_id: athleteIdField,
     },
-    async ({ events }) => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/events/bulk-delete`,
+    async ({ events, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_delete_events_bulk");
+      const data = await intervalsFetch(`/athlete/${target}/events/bulk-delete`,
         { method: "PUT", body: JSON.stringify(events) },
       );
       return ok(data);
@@ -2868,9 +2996,11 @@ export function registerIntervalsTools(
         .object(duplicateEventsFields)
         .passthrough()
         .describe("Duplication fields (DuplicateEventsDTO)."),
+      athlete_id: athleteIdField,
     },
-    async ({ body }) => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/duplicate-events`,
+    async ({ body, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_duplicate_events");
+      const data = await intervalsFetch(`/athlete/${target}/duplicate-events`,
         { method: "POST", body: JSON.stringify(body) },
       );
       return ok(data);
@@ -2882,9 +3012,10 @@ export function registerIntervalsTools(
   server.tool(
     "intervals_list_library_workouts",
     "List the athlete's workout library (saved workouts, distinct from calendar events).",
-    {},
-    async () => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/workouts`);
+    { athlete_id: athleteIdField },
+    async ({ athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_list_library_workouts");
+      const data = await intervalsFetch(`/athlete/${target}/workouts`);
       return ok(data);
     },
   );
@@ -2904,9 +3035,11 @@ export function registerIntervalsTools(
             "other field from the WorkoutEx schema in the Intervals.ICU " +
             "OpenAPI spec passes through unchanged.",
         ),
+      athlete_id: athleteIdField,
     },
-    async ({ body }) => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/workouts`, {
+    async ({ body, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_create_library_workout");
+      const data = await intervalsFetch(`/athlete/${target}/workouts`, {
         method: "POST",
         body: JSON.stringify(body),
       });
@@ -2922,9 +3055,11 @@ export function registerIntervalsTools(
       workouts: z
         .array(z.object({ ...libraryWorkoutBodyFields }).passthrough())
         .describe("Array of library WorkoutEx objects."),
+      athlete_id: athleteIdField,
     },
-    async ({ workouts }) => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/workouts/bulk`, {
+    async ({ workouts, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_create_library_workouts_bulk");
+      const data = await intervalsFetch(`/athlete/${target}/workouts/bulk`, {
         method: "POST",
         body: JSON.stringify(workouts),
       });
@@ -2935,9 +3070,10 @@ export function registerIntervalsTools(
   server.tool(
     "intervals_get_library_workout",
     "Get a single library workout by id.",
-    { workoutId: z.number().int() },
-    async ({ workoutId }) => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/workouts/${enc(workoutId)}`,
+    { workoutId: z.number().int() , athlete_id: athleteIdField},
+    async ({ workoutId, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_get_library_workout");
+      const data = await intervalsFetch(`/athlete/${target}/workouts/${enc(workoutId)}`,
       );
       return ok(data);
     },
@@ -2957,9 +3093,11 @@ export function registerIntervalsTools(
             "other field from the WorkoutEx schema in the Intervals.ICU " +
             "OpenAPI spec passes through unchanged.",
         ),
+      athlete_id: athleteIdField,
     },
-    async ({ workoutId, body }) => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/workouts/${enc(workoutId)}`,
+    async ({ workoutId, body, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_update_library_workout");
+      const data = await intervalsFetch(`/athlete/${target}/workouts/${enc(workoutId)}`,
         { method: "PUT", body: JSON.stringify(body) },
       );
       return ok(data);
@@ -2972,12 +3110,14 @@ export function registerIntervalsTools(
     {
       workoutId: z.number().int(),
       others: z.boolean().optional(),
+      athlete_id: athleteIdField,
     },
-    async ({ workoutId, others }) => {
+    async ({ workoutId, others, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_delete_library_workout");
       const qs = new URLSearchParams();
       if (others !== undefined) qs.set("others", String(others));
       const suffix = qs.toString() ? `?${qs}` : "";
-      await intervalsFetch(`/athlete/${athlete()}/workouts/${enc(workoutId)}${suffix}`,
+      await intervalsFetch(`/athlete/${target}/workouts/${enc(workoutId)}${suffix}`,
         { method: "DELETE" },
       );
       return ok({ deleted: workoutId });
@@ -2992,9 +3132,11 @@ export function registerIntervalsTools(
         .object(duplicateWorkoutsFields)
         .passthrough()
         .describe("Duplication fields (DuplicateWorkoutsDTO)."),
+      athlete_id: athleteIdField,
     },
-    async ({ body }) => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/duplicate-workouts`,
+    async ({ body, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_duplicate_workouts");
+      const data = await intervalsFetch(`/athlete/${target}/duplicate-workouts`,
         { method: "POST", body: JSON.stringify(body) },
       );
       return ok(data);
@@ -3006,9 +3148,10 @@ export function registerIntervalsTools(
   server.tool(
     "intervals_list_folders",
     "List workout folders for the athlete.",
-    {},
-    async () => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/folders`);
+    { athlete_id: athleteIdField },
+    async ({ athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_list_folders");
+      const data = await intervalsFetch(`/athlete/${target}/folders`);
       return ok(data);
     },
   );
@@ -3029,9 +3172,11 @@ export function registerIntervalsTools(
         })
         .passthrough()
         .describe("Folder fields (CreateFolderDTO)."),
+      athlete_id: athleteIdField,
     },
-    async ({ body }) => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/folders`, {
+    async ({ body, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_create_folder");
+      const data = await intervalsFetch(`/athlete/${target}/folders`, {
         method: "POST",
         body: JSON.stringify(body),
       });
@@ -3048,9 +3193,11 @@ export function registerIntervalsTools(
         .object(folderFields)
         .passthrough()
         .describe("Folder fields (Folder)."),
+      athlete_id: athleteIdField,
     },
-    async ({ folderId, body }) => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/folders/${enc(folderId)}`,
+    async ({ folderId, body, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_update_folder");
+      const data = await intervalsFetch(`/athlete/${target}/folders/${enc(folderId)}`,
         { method: "PUT", body: JSON.stringify(body) },
       );
       return ok(data);
@@ -3060,9 +3207,10 @@ export function registerIntervalsTools(
   server.tool(
     "intervals_delete_folder",
     "Delete a workout folder.",
-    { folderId: z.number().int() },
-    async ({ folderId }) => {
-      await intervalsFetch(`/athlete/${athlete()}/folders/${enc(folderId)}`,
+    { folderId: z.number().int() , athlete_id: athleteIdField},
+    async ({ folderId, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_delete_folder");
+      await intervalsFetch(`/athlete/${target}/folders/${enc(folderId)}`,
         { method: "DELETE" },
       );
       return ok({ deleted: folderId });
@@ -3072,9 +3220,10 @@ export function registerIntervalsTools(
   server.tool(
     "intervals_get_folder_shared_with",
     "List athletes that a folder is shared with.",
-    { folderId: z.number().int() },
-    async ({ folderId }) => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/folders/${enc(folderId)}/shared-with`,
+    { folderId: z.number().int() , athlete_id: athleteIdField},
+    async ({ folderId, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_get_folder_shared_with");
+      const data = await intervalsFetch(`/athlete/${target}/folders/${enc(folderId)}/shared-with`,
       );
       return ok(data);
     },
@@ -3088,9 +3237,11 @@ export function registerIntervalsTools(
       body: z
         .array(z.object(sharedWithFields).passthrough())
         .describe("Array of athletes to share the folder with (SharedWith)."),
+      athlete_id: athleteIdField,
     },
-    async ({ folderId, body }) => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/folders/${enc(folderId)}/shared-with`,
+    async ({ folderId, body, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_update_folder_shared_with");
+      const data = await intervalsFetch(`/athlete/${target}/folders/${enc(folderId)}/shared-with`,
         { method: "PUT", body: JSON.stringify(body) },
       );
       return ok(data);
@@ -3108,10 +3259,12 @@ export function registerIntervalsTools(
         .object(planWorkoutRangeFields)
         .strict()
         .describe("Only hide_from_athlete can be changed on a range of plan workouts (per the Intervals.ICU OpenAPI spec)."),
+      athlete_id: athleteIdField,
     },
-    async ({ folderId, oldest, newest, body }) => {
+    async ({ folderId, oldest, newest, body, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_update_folder_workouts");
       const qs = new URLSearchParams({ oldest: String(oldest), newest: String(newest) });
-      const data = await intervalsFetch(`/athlete/${athlete()}/folders/${enc(folderId)}/workouts?${qs}`,
+      const data = await intervalsFetch(`/athlete/${target}/folders/${enc(folderId)}/workouts?${qs}`,
         { method: "PUT", body: JSON.stringify(body) },
       );
       return ok(data);
@@ -3122,11 +3275,69 @@ export function registerIntervalsTools(
 
   server.tool(
     "intervals_get_athlete",
-    "Get the athlete's profile/configuration object.",
+    "Get an athlete's profile/configuration object. Pass athlete_id to read a coached or followed athlete instead of yourself; omit it to read your own profile.",
+    {
+      athlete_id: athleteIdField,
+    },
+    async ({ athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_get_athlete");
+      const data = await intervalsFetch(`/athlete/${enc(target)}`);
+      return ok(data);
+    },
+  );
+
+  server.tool(
+    "intervals_list_athletes",
+    "List athletes you can access through this connection: yourself, plus any athlete you coach or follow. If discovery is unavailable for this connection the list holds only yourself — pass a coached athlete's id directly to a tool's athlete_id instead.",
     {},
     async () => {
-      const data = await intervalsFetch(`/athlete/${athlete()}`);
-      return ok(data);
+      const self = (await intervalsFetch(
+        `/athlete/${enc(athlete())}`,
+      )) as Record<string, unknown>;
+      const athletes: Array<Record<string, unknown>> = [
+        {
+          athlete_id: String(self.id ?? athlete()),
+          name: typeof self.name === "string" ? self.name : undefined,
+          access: "self",
+          can_write: true,
+        },
+      ];
+      // Upstream discovery (GET /api/v1/athletes) requires an API key
+      // according to Intervals' forum post, and 401s under an OAuth bearer
+      // token — but it answered for the staging coach account (Nov 29,
+      // 2026), so this is best-effort: if it answers, project the entries
+      // down; otherwise stay self-only with a paste-the-id note.
+      let discoveryFailed = false;
+      try {
+        const listed = (await intervalsFetch(`/athletes`)) as unknown;
+        if (Array.isArray(listed)) {
+          for (const entry of listed) {
+            if (entry === null || typeof entry !== "object") continue;
+            const e = entry as Record<string, unknown>;
+            if (typeof e.id !== "string") continue;
+            if (e.id === self.id) continue;
+            athletes.push({
+              athlete_id: e.id,
+              name: typeof e.name === "string" ? e.name : undefined,
+              access: "coach-or-follow",
+              // Write access depends on whether the athlete accepted you
+              // as a coach; a write attempt fails clearly if they did not.
+              can_write: undefined,
+            });
+          }
+        }
+      } catch {
+        // Discovery unavailable — self-only stands, with the note below.
+        discoveryFailed = true;
+      }
+      return ok({
+        athletes,
+        ...(discoveryFailed
+          ? {
+              note: "Coached athletes could not be enumerated for this connection. To act on a coached athlete, pass their id (e.g. i290753) to a tool's athlete_id parameter; the call fails clearly if you lack access.",
+            }
+          : {}),
+      });
     },
   );
 
@@ -3138,9 +3349,11 @@ export function registerIntervalsTools(
         .object(athleteUpdateFields)
         .passthrough()
         .describe("Athlete profile fields (AthleteUpdateDTO)."),
+      athlete_id: athleteIdField,
     },
-    async ({ body }) => {
-      const data = await intervalsFetch(`/athlete/${athlete()}`, {
+    async ({ body, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_update_athlete");
+      const data = await intervalsFetch(`/athlete/${target}`, {
         method: "PUT",
         body: JSON.stringify(body),
       });
@@ -3151,9 +3364,10 @@ export function registerIntervalsTools(
   server.tool(
     "intervals_get_profile",
     "Get the athlete's public profile.",
-    {},
-    async () => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/profile`);
+    { athlete_id: athleteIdField },
+    async ({ athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_get_profile");
+      const data = await intervalsFetch(`/athlete/${target}/profile`);
       return ok(data);
     },
   );
@@ -3161,9 +3375,10 @@ export function registerIntervalsTools(
   server.tool(
     "intervals_get_training_plan",
     "Get the athlete's current training plan settings.",
-    {},
-    async () => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/training-plan`);
+    { athlete_id: athleteIdField },
+    async ({ athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_get_training_plan");
+      const data = await intervalsFetch(`/athlete/${target}/training-plan`);
       return ok(data);
     },
   );
@@ -3176,9 +3391,11 @@ export function registerIntervalsTools(
         .object(trainingPlanUpdateFields)
         .passthrough()
         .describe("Training plan fields (AthleteTrainingPlanUpdate)."),
+      athlete_id: athleteIdField,
     },
-    async ({ body }) => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/training-plan`, {
+    async ({ body, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_update_training_plan");
+      const data = await intervalsFetch(`/athlete/${target}/training-plan`, {
         method: "PUT",
         body: JSON.stringify(body),
       });
@@ -3189,9 +3406,10 @@ export function registerIntervalsTools(
   server.tool(
     "intervals_get_device_settings",
     "Get device-class-specific settings for the athlete (e.g. Garmin, Wahoo).",
-    { deviceClass: z.string().min(1) },
-    async ({ deviceClass }) => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/settings/${enc(deviceClass)}`,
+    { deviceClass: z.string().min(1) , athlete_id: athleteIdField},
+    async ({ deviceClass, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_get_device_settings");
+      const data = await intervalsFetch(`/athlete/${target}/settings/${enc(deviceClass)}`,
       );
       return ok(data);
     },
@@ -3204,14 +3422,16 @@ export function registerIntervalsTools(
       start: z.string().optional().describe("Local ISO-8601 start"),
       end: z.string().optional().describe("Local ISO-8601 end"),
       tags: z.string().optional().describe("Comma-separated athlete tags"),
+      athlete_id: athleteIdField,
     },
-    async ({ start, end, tags }) => {
+    async ({ start, end, tags, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_get_athlete_summary");
       const qs = new URLSearchParams();
       if (start !== undefined) qs.set("start", start);
       if (end !== undefined) qs.set("end", end);
       if (tags !== undefined) qs.set("tags", tags);
       const suffix = qs.toString() ? `?${qs}` : "";
-      const data = await intervalsFetch(`/athlete/${athlete()}/athlete-summary${suffix}`,
+      const data = await intervalsFetch(`/athlete/${target}/athlete-summary${suffix}`,
       );
       return ok(data);
     },
@@ -3222,9 +3442,10 @@ export function registerIntervalsTools(
   server.tool(
     "intervals_list_sport_settings",
     "List all sport-settings entries for the athlete.",
-    {},
-    async () => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/sport-settings`);
+    { athlete_id: athleteIdField },
+    async ({ athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_list_sport_settings");
+      const data = await intervalsFetch(`/athlete/${target}/sport-settings`);
       return ok(data);
     },
   );
@@ -3243,10 +3464,12 @@ export function registerIntervalsTools(
             "per entry; any other field from the SportSettings schema " +
             "in the Intervals.ICU OpenAPI spec passes through unchanged.",
         ),
+      athlete_id: athleteIdField,
     },
-    async ({ recalcHrZones, body }) => {
+    async ({ recalcHrZones, body, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_update_sport_settings");
       const qs = new URLSearchParams({ recalcHrZones: String(recalcHrZones) });
-      const data = await intervalsFetch(`/athlete/${athlete()}/sport-settings?${qs}`,
+      const data = await intervalsFetch(`/athlete/${target}/sport-settings?${qs}`,
         { method: "PUT", body: JSON.stringify(body) },
       );
       return ok(data);
@@ -3266,9 +3489,11 @@ export function registerIntervalsTools(
             "field from the SportSettings schema in the Intervals.ICU " +
             "OpenAPI spec passes through unchanged.",
         ),
+      athlete_id: athleteIdField,
     },
-    async ({ body }) => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/sport-settings`, {
+    async ({ body, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_create_sport_settings");
+      const data = await intervalsFetch(`/athlete/${target}/sport-settings`, {
         method: "POST",
         body: JSON.stringify(body),
       });
@@ -3279,9 +3504,10 @@ export function registerIntervalsTools(
   server.tool(
     "intervals_get_sport_settings",
     "Get a single sport-settings entry by id.",
-    { id: z.string().min(1) },
-    async ({ id }) => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/sport-settings/${enc(id)}`,
+    { id: z.string().min(1), athlete_id: athleteIdField },
+    async ({ id, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_get_sport_settings");
+      const data = await intervalsFetch(`/athlete/${target}/sport-settings/${enc(id)}`,
       );
       return ok(data);
     },
@@ -3302,10 +3528,12 @@ export function registerIntervalsTools(
             "field from the SportSettings schema in the Intervals.ICU " +
             "OpenAPI spec passes through unchanged.",
         ),
+      athlete_id: athleteIdField,
     },
-    async ({ id, recalcHrZones, body }) => {
+    async ({ id, recalcHrZones, body, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_update_sport_setting");
       const qs = new URLSearchParams({ recalcHrZones: String(recalcHrZones) });
-      const data = await intervalsFetch(`/athlete/${athlete()}/sport-settings/${enc(id)}?${qs}`,
+      const data = await intervalsFetch(`/athlete/${target}/sport-settings/${enc(id)}?${qs}`,
         { method: "PUT", body: JSON.stringify(body) },
       );
       return ok(data);
@@ -3315,9 +3543,10 @@ export function registerIntervalsTools(
   server.tool(
     "intervals_delete_sport_setting",
     "Delete a single sport-settings entry by id.",
-    { id: z.number().int() },
-    async ({ id }) => {
-      await intervalsFetch(`/athlete/${athlete()}/sport-settings/${enc(id)}`,
+    { id: z.number().int() , athlete_id: athleteIdField},
+    async ({ id, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_delete_sport_setting");
+      await intervalsFetch(`/athlete/${target}/sport-settings/${enc(id)}`,
         { method: "DELETE" },
       );
       return ok({ deleted: id });
@@ -3325,23 +3554,12 @@ export function registerIntervalsTools(
   );
 
   server.tool(
-    "intervals_apply_sport_setting",
-    "Apply a sport-settings entry (recompute matching activities, etc.).",
-    { id: z.string().min(1) },
-    async ({ id }) => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/sport-settings/${enc(id)}/apply`,
-        { method: "PUT" },
-      );
-      return ok(data);
-    },
-  );
-
-  server.tool(
     "intervals_get_sport_setting_matching_activities",
     "List activities that match a sport-settings entry's filters.",
-    { id: z.string().min(1) },
-    async ({ id }) => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/sport-settings/${enc(id)}/matching-activities`,
+    { id: z.string().min(1) , athlete_id: athleteIdField},
+    async ({ id, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_get_sport_setting_matching_activities");
+      const data = await intervalsFetch(`/athlete/${target}/sport-settings/${enc(id)}/matching-activities`,
       );
       return ok(data);
     },
@@ -3350,9 +3568,10 @@ export function registerIntervalsTools(
   server.tool(
     "intervals_get_sport_setting_pace_distances",
     "Get the pace-distance buckets configured for a sport-settings entry.",
-    { id: z.string().min(1) },
-    async ({ id }) => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/sport-settings/${enc(id)}/pace_distances`,
+    { id: z.string().min(1) , athlete_id: athleteIdField},
+    async ({ id, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_get_sport_setting_pace_distances");
+      const data = await intervalsFetch(`/athlete/${target}/sport-settings/${enc(id)}/pace_distances`,
       );
       return ok(data);
     },
@@ -3363,9 +3582,10 @@ export function registerIntervalsTools(
   server.tool(
     "intervals_list_gear",
     "List the athlete's gear (bikes, shoes, etc.).",
-    {},
-    async () => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/gear`);
+    { athlete_id: athleteIdField },
+    async ({ athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_list_gear");
+      const data = await intervalsFetch(`/athlete/${target}/gear`);
       return ok(data);
     },
   );
@@ -3383,9 +3603,11 @@ export function registerIntervalsTools(
             "from the Gear schema in the Intervals.ICU OpenAPI spec " +
             "passes through unchanged.",
         ),
+      athlete_id: athleteIdField,
     },
-    async ({ body }) => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/gear`, {
+    async ({ body, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_create_gear");
+      const data = await intervalsFetch(`/athlete/${target}/gear`, {
         method: "POST",
         body: JSON.stringify(body),
       });
@@ -3407,9 +3629,11 @@ export function registerIntervalsTools(
             "from the Gear schema in the Intervals.ICU OpenAPI spec " +
             "passes through unchanged.",
         ),
+      athlete_id: athleteIdField,
     },
-    async ({ gearId, body }) => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/gear/${enc(gearId)}`,
+    async ({ gearId, body, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_update_gear");
+      const data = await intervalsFetch(`/athlete/${target}/gear/${enc(gearId)}`,
         { method: "PUT", body: JSON.stringify(body) },
       );
       return ok(data);
@@ -3419,9 +3643,10 @@ export function registerIntervalsTools(
   server.tool(
     "intervals_delete_gear",
     "Delete a gear item.",
-    { gearId: z.string().min(1) },
-    async ({ gearId }) => {
-      await intervalsFetch(`/athlete/${athlete()}/gear/${enc(gearId)}`,
+    { gearId: z.string().min(1) , athlete_id: athleteIdField},
+    async ({ gearId, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_delete_gear");
+      await intervalsFetch(`/athlete/${target}/gear/${enc(gearId)}`,
         { method: "DELETE" },
       );
       return ok({ deleted: gearId });
@@ -3431,9 +3656,10 @@ export function registerIntervalsTools(
   server.tool(
     "intervals_calc_gear",
     "Recalculate cumulative gear stats (distance, time, etc.).",
-    { gearId: z.string().min(1) },
-    async ({ gearId }) => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/gear/${enc(gearId)}/calc`,
+    { gearId: z.string().min(1) , athlete_id: athleteIdField},
+    async ({ gearId, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_calc_gear");
+      const data = await intervalsFetch(`/athlete/${target}/gear/${enc(gearId)}/calc`,
       );
       return ok(data);
     },
@@ -3448,9 +3674,11 @@ export function registerIntervalsTools(
         .object(gearReminderFields)
         .passthrough()
         .describe("Gear reminder fields (GearReminder)."),
+      athlete_id: athleteIdField,
     },
-    async ({ gearId, body }) => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/gear/${enc(gearId)}/reminder`,
+    async ({ gearId, body, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_create_gear_reminder");
+      const data = await intervalsFetch(`/athlete/${target}/gear/${enc(gearId)}/reminder`,
         { method: "POST", body: JSON.stringify(body) },
       );
       return ok(data);
@@ -3469,13 +3697,15 @@ export function registerIntervalsTools(
         .object(gearReminderFields)
         .passthrough()
         .describe("Gear reminder fields (GearReminder)."),
+      athlete_id: athleteIdField,
     },
-    async ({ gearId, reminderId, reset, snoozeDays, body }) => {
+    async ({ gearId, reminderId, reset, snoozeDays, body, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_update_gear_reminder");
       const qs = new URLSearchParams({
         reset: String(reset),
         snoozeDays: String(snoozeDays),
       });
-      const data = await intervalsFetch(`/athlete/${athlete()}/gear/${enc(gearId)}/reminder/${enc(reminderId)}?${qs}`,
+      const data = await intervalsFetch(`/athlete/${target}/gear/${enc(gearId)}/reminder/${enc(reminderId)}?${qs}`,
         { method: "PUT", body: JSON.stringify(body) },
       );
       return ok(data);
@@ -3488,9 +3718,11 @@ export function registerIntervalsTools(
     {
       gearId: z.string().min(1),
       reminderId: z.number().int(),
+      athlete_id: athleteIdField,
     },
-    async ({ gearId, reminderId }) => {
-      await intervalsFetch(`/athlete/${athlete()}/gear/${enc(gearId)}/reminder/${enc(reminderId)}`,
+    async ({ gearId, reminderId, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_delete_gear_reminder");
+      await intervalsFetch(`/athlete/${target}/gear/${enc(gearId)}/reminder/${enc(reminderId)}`,
         { method: "DELETE" },
       );
       return ok({ deleted: reminderId });
@@ -3508,9 +3740,11 @@ export function registerIntervalsTools(
         .describe(
           "Only `retired` is used — the copy inherits the old component's attributes, so anything else is rejected.",
         ),
+      athlete_id: athleteIdField,
     },
-    async ({ gearId, body }) => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/gear/${enc(gearId)}/replace`,
+    async ({ gearId, body, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_replace_gear");
+      const data = await intervalsFetch(`/athlete/${target}/gear/${enc(gearId)}/replace`,
         { method: "POST", body: JSON.stringify(body) },
       );
       return ok(data);
@@ -3522,9 +3756,10 @@ export function registerIntervalsTools(
   server.tool(
     "intervals_list_routes",
     "List the athlete's saved routes.",
-    {},
-    async () => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/routes`);
+    { athlete_id: athleteIdField },
+    async ({ athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_list_routes");
+      const data = await intervalsFetch(`/athlete/${target}/routes`);
       return ok(data);
     },
   );
@@ -3535,12 +3770,14 @@ export function registerIntervalsTools(
     {
       route_id: z.number().int(),
       includePath: z.boolean().optional(),
+      athlete_id: athleteIdField,
     },
-    async ({ route_id, includePath }) => {
+    async ({ route_id, includePath, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_get_route");
       const qs = new URLSearchParams();
       if (includePath !== undefined) qs.set("includePath", String(includePath));
       const suffix = qs.toString() ? `?${qs}` : "";
-      const data = await intervalsFetch(`/athlete/${athlete()}/routes/${enc(route_id)}${suffix}`,
+      const data = await intervalsFetch(`/athlete/${target}/routes/${enc(route_id)}${suffix}`,
       );
       return ok(data);
     },
@@ -3555,9 +3792,11 @@ export function registerIntervalsTools(
         .object(athleteRouteFields)
         .passthrough()
         .describe("Route fields (AthleteRoute)."),
+      athlete_id: athleteIdField,
     },
-    async ({ route_id, body }) => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/routes/${enc(route_id)}`,
+    async ({ route_id, body, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_update_route");
+      const data = await intervalsFetch(`/athlete/${target}/routes/${enc(route_id)}`,
         { method: "PUT", body: JSON.stringify(body) },
       );
       return ok(data);
@@ -3570,9 +3809,11 @@ export function registerIntervalsTools(
     {
       route_id: z.number().int(),
       other_id: z.number().int(),
+      athlete_id: athleteIdField,
     },
-    async ({ route_id, other_id }) => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/routes/${enc(route_id)}/similarity/${enc(other_id)}`,
+    async ({ route_id, other_id, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_get_route_similarity");
+      const data = await intervalsFetch(`/athlete/${target}/routes/${enc(route_id)}/similarity/${enc(other_id)}`,
       );
       return ok(data);
     },
@@ -3583,9 +3824,10 @@ export function registerIntervalsTools(
   server.tool(
     "intervals_list_custom_items",
     "List the athlete's custom dashboard items.",
-    {},
-    async () => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/custom-item`);
+    { athlete_id: athleteIdField },
+    async ({ athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_list_custom_items");
+      const data = await intervalsFetch(`/athlete/${target}/custom-item`);
       return ok(data);
     },
   );
@@ -3598,9 +3840,11 @@ export function registerIntervalsTools(
         .object(customItemFields)
         .passthrough()
         .describe("Custom item fields (CustomItem)."),
+      athlete_id: athleteIdField,
     },
-    async ({ body }) => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/custom-item`, {
+    async ({ body, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_create_custom_item");
+      const data = await intervalsFetch(`/athlete/${target}/custom-item`, {
         method: "POST",
         body: JSON.stringify(body),
       });
@@ -3615,9 +3859,11 @@ export function registerIntervalsTools(
       body: z
         .array(z.object(customItemFields).passthrough())
         .describe("Array of custom items in their new order (CustomItem); the reorder reads each item's id and index."),
+      athlete_id: athleteIdField,
     },
-    async ({ body }) => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/custom-item-indexes`,
+    async ({ body, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_update_custom_item_indexes");
+      const data = await intervalsFetch(`/athlete/${target}/custom-item-indexes`,
         { method: "PUT", body: JSON.stringify(body) },
       );
       return ok(data);
@@ -3627,9 +3873,10 @@ export function registerIntervalsTools(
   server.tool(
     "intervals_get_custom_item",
     "Get a single custom item by id.",
-    { itemId: z.number().int() },
-    async ({ itemId }) => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/custom-item/${enc(itemId)}`,
+    { itemId: z.number().int() , athlete_id: athleteIdField},
+    async ({ itemId, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_get_custom_item");
+      const data = await intervalsFetch(`/athlete/${target}/custom-item/${enc(itemId)}`,
       );
       return ok(data);
     },
@@ -3644,9 +3891,11 @@ export function registerIntervalsTools(
         .object(customItemFields)
         .passthrough()
         .describe("Custom item fields (CustomItem)."),
+      athlete_id: athleteIdField,
     },
-    async ({ itemId, body }) => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/custom-item/${enc(itemId)}`,
+    async ({ itemId, body, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_update_custom_item");
+      const data = await intervalsFetch(`/athlete/${target}/custom-item/${enc(itemId)}`,
         { method: "PUT", body: JSON.stringify(body) },
       );
       return ok(data);
@@ -3656,9 +3905,10 @@ export function registerIntervalsTools(
   server.tool(
     "intervals_delete_custom_item",
     "Delete a custom item.",
-    { itemId: z.number().int() },
-    async ({ itemId }) => {
-      await intervalsFetch(`/athlete/${athlete()}/custom-item/${enc(itemId)}`,
+    { itemId: z.number().int() , athlete_id: athleteIdField},
+    async ({ itemId, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_delete_custom_item");
+      await intervalsFetch(`/athlete/${target}/custom-item/${enc(itemId)}`,
         { method: "DELETE" },
       );
       return ok({ deleted: itemId });
@@ -3685,13 +3935,15 @@ export function registerIntervalsTools(
     {
       ...AthleteCurveBaseShape,
       secs: z.string().optional().describe("Comma-separated durations (seconds) to return"),
+      athlete_id: athleteIdField,
     },
-    async ({ oldest, newest, type, filters, secs }) => {
+    async ({ oldest, newest, type, filters, secs, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_get_athlete_activity_hr_curves");
       const qs = new URLSearchParams({ oldest, newest });
       if (type !== undefined) qs.set("type", type);
       if (filters !== undefined) qs.set("filters", queryValue("filters", filters));
       if (secs !== undefined) qs.set("secs", secs);
-      const data = await intervalsFetch(`/athlete/${athlete()}/activity-hr-curves?${qs}`,
+      const data = await intervalsFetch(`/athlete/${target}/activity-hr-curves?${qs}`,
       );
       return ok(data);
     },
@@ -3704,14 +3956,16 @@ export function registerIntervalsTools(
       ...AthleteCurveBaseShape,
       distances: z.string().optional().describe("Comma-separated distances in meters"),
       gap: z.boolean().optional().describe("Return gradient-adjusted pace curves"),
+      athlete_id: athleteIdField,
     },
-    async ({ oldest, newest, type, filters, distances, gap }) => {
+    async ({ oldest, newest, type, filters, distances, gap, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_get_athlete_activity_pace_curves");
       const qs = new URLSearchParams({ oldest, newest });
       if (type !== undefined) qs.set("type", type);
       if (filters !== undefined) qs.set("filters", queryValue("filters", filters));
       if (distances !== undefined) qs.set("distances", distances);
       if (gap !== undefined) qs.set("gap", String(gap));
-      const data = await intervalsFetch(`/athlete/${athlete()}/activity-pace-curves?${qs}`,
+      const data = await intervalsFetch(`/athlete/${target}/activity-pace-curves?${qs}`,
       );
       return ok(data);
     },
@@ -3727,14 +3981,16 @@ export function registerIntervalsTools(
         .enum(fatigueModelValues)
         .optional()
         .describe("'kj0' or 'kj1' to apply a predefined fatigue model"),
+      athlete_id: athleteIdField,
     },
-    async ({ oldest, newest, type, filters, secs, fatigue }) => {
+    async ({ oldest, newest, type, filters, secs, fatigue, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_get_athlete_activity_power_curves");
       const qs = new URLSearchParams({ oldest, newest });
       if (type !== undefined) qs.set("type", type);
       if (filters !== undefined) qs.set("filters", queryValue("filters", filters));
       if (secs !== undefined) qs.set("secs", secs);
       if (fatigue !== undefined) qs.set("fatigue", fatigue);
-      const data = await intervalsFetch(`/athlete/${athlete()}/activity-power-curves?${qs}`,
+      const data = await intervalsFetch(`/athlete/${target}/activity-power-curves?${qs}`,
       );
       return ok(data);
     },
@@ -3770,6 +4026,7 @@ export function registerIntervalsTools(
       .describe(
         "Base filters — an array of {field_id, operator, value} objects; a JSON string of the same also works.",
       ),
+    athlete_id: athleteIdField,
   };
 
   server.tool(
@@ -3777,11 +4034,13 @@ export function registerIntervalsTools(
     "Get the athlete's aggregate HR curves with up to 3 filter sets (f1/f2/f3).",
     FilteredCurveShape,
     async (input) => {
+      const { athlete_id, ...rest } = input;
       const qs = new URLSearchParams();
-      for (const [k, v] of Object.entries(input)) {
+      const target = coachTarget(athlete_id, "intervals_get_hr_curves");
+      for (const [k, v] of Object.entries(rest)) {
         if (v !== undefined) qs.set(k, queryValue(k, v));
       }
-      const data = await intervalsFetch(`/athlete/${athlete()}/hr-curves?${qs}`);
+      const data = await intervalsFetch(`/athlete/${target}/hr-curves?${qs}`);
       return ok(data);
     },
   );
@@ -3794,13 +4053,16 @@ export function registerIntervalsTools(
       includeRanks: z.boolean().optional(),
       gap: z.boolean().optional(),
       pmType: z.string().optional(),
+      athlete_id: athleteIdField,
     },
     async (input) => {
+      const { athlete_id, ...rest } = input;
       const qs = new URLSearchParams();
-      for (const [k, v] of Object.entries(input)) {
+      const target = coachTarget(athlete_id, "intervals_get_pace_curves");
+      for (const [k, v] of Object.entries(rest)) {
         if (v !== undefined) qs.set(k, queryValue(k, v));
       }
-      const data = await intervalsFetch(`/athlete/${athlete()}/pace-curves?${qs}`);
+      const data = await intervalsFetch(`/athlete/${target}/pace-curves?${qs}`);
       return ok(data);
     },
   );
@@ -3812,13 +4074,16 @@ export function registerIntervalsTools(
       ...FilteredCurveShape,
       includeRanks: z.boolean().optional(),
       pmType: z.string().optional(),
+      athlete_id: athleteIdField,
     },
     async (input) => {
+      const { athlete_id, ...rest } = input;
       const qs = new URLSearchParams();
-      for (const [k, v] of Object.entries(input)) {
+      const target = coachTarget(athlete_id, "intervals_get_power_curves");
+      for (const [k, v] of Object.entries(rest)) {
         if (v !== undefined) qs.set(k, queryValue(k, v));
       }
-      const data = await intervalsFetch(`/athlete/${athlete()}/power-curves?${qs}`);
+      const data = await intervalsFetch(`/athlete/${target}/power-curves?${qs}`);
       return ok(data);
     },
   );
@@ -3829,10 +4094,12 @@ export function registerIntervalsTools(
     {
       start: z.string().describe("Local ISO-8601 start"),
       end: z.string().describe("Local ISO-8601 end (inclusive)"),
+      athlete_id: athleteIdField,
     },
-    async ({ start, end }) => {
+    async ({ start, end, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_get_power_hr_curve");
       const qs = new URLSearchParams({ start, end });
-      const data = await intervalsFetch(`/athlete/${athlete()}/power-hr-curve?${qs}`);
+      const data = await intervalsFetch(`/athlete/${target}/power-hr-curve?${qs}`);
       return ok(data);
     },
   );
@@ -3840,12 +4107,13 @@ export function registerIntervalsTools(
   server.tool(
     "intervals_get_mmp_model",
     "Get the athlete's mean-maximal-power model fit.",
-    { type: z.string().optional() },
-    async ({ type }) => {
+    { type: z.string().optional() , athlete_id: athleteIdField},
+    async ({ type, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_get_mmp_model");
       const qs = new URLSearchParams();
       if (type !== undefined) qs.set("type", type);
       const suffix = qs.toString() ? `?${qs}` : "";
-      const data = await intervalsFetch(`/athlete/${athlete()}/mmp-model${suffix}`,
+      const data = await intervalsFetch(`/athlete/${target}/mmp-model${suffix}`,
       );
       return ok(data);
     },
@@ -3854,9 +4122,10 @@ export function registerIntervalsTools(
   server.tool(
     "intervals_get_fitness_model_events",
     "Get fitness/fatigue model events for the athlete.",
-    {},
-    async () => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/fitness-model-events`,
+    { athlete_id: athleteIdField },
+    async ({ athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_get_fitness_model_events");
+      const data = await intervalsFetch(`/athlete/${target}/fitness-model-events`,
       );
       return ok(data);
     },
@@ -3867,9 +4136,10 @@ export function registerIntervalsTools(
   server.tool(
     "intervals_list_activity_tags",
     "List all activity tags used by the athlete.",
-    {},
-    async () => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/activity-tags`);
+    { athlete_id: athleteIdField },
+    async ({ athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_list_activity_tags");
+      const data = await intervalsFetch(`/athlete/${target}/activity-tags`);
       return ok(data);
     },
   );
@@ -3877,9 +4147,10 @@ export function registerIntervalsTools(
   server.tool(
     "intervals_list_event_tags",
     "List all event tags used by the athlete.",
-    {},
-    async () => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/event-tags`);
+    { athlete_id: athleteIdField },
+    async ({ athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_list_event_tags");
+      const data = await intervalsFetch(`/athlete/${target}/event-tags`);
       return ok(data);
     },
   );
@@ -3887,9 +4158,10 @@ export function registerIntervalsTools(
   server.tool(
     "intervals_list_workout_tags",
     "List all workout tags used by the athlete.",
-    {},
-    async () => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/workout-tags`);
+    { athlete_id: athleteIdField },
+    async ({ athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_list_workout_tags");
+      const data = await intervalsFetch(`/athlete/${target}/workout-tags`);
       return ok(data);
     },
   );
@@ -3899,9 +4171,10 @@ export function registerIntervalsTools(
   server.tool(
     "intervals_get_weather_config",
     "Get the athlete's weather configuration.",
-    {},
-    async () => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/weather-config`);
+    { athlete_id: athleteIdField },
+    async ({ athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_get_weather_config");
+      const data = await intervalsFetch(`/athlete/${target}/weather-config`);
       return ok(data);
     },
   );
@@ -3914,9 +4187,11 @@ export function registerIntervalsTools(
         .object(weatherConfigFields)
         .passthrough()
         .describe("Weather configuration fields (WeatherConfig)."),
+      athlete_id: athleteIdField,
     },
-    async ({ body }) => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/weather-config`, {
+    async ({ body, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_update_weather_config");
+      const data = await intervalsFetch(`/athlete/${target}/weather-config`, {
         method: "PUT",
         body: JSON.stringify(body),
       });
@@ -3927,9 +4202,10 @@ export function registerIntervalsTools(
   server.tool(
     "intervals_get_weather_forecast",
     "Get the athlete's localized weather forecast.",
-    {},
-    async () => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/weather-forecast`);
+    { athlete_id: athleteIdField },
+    async ({ athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_get_weather_forecast");
+      const data = await intervalsFetch(`/athlete/${target}/weather-forecast`);
       return ok(data);
     },
   );
@@ -3939,9 +4215,10 @@ export function registerIntervalsTools(
   server.tool(
     "intervals_list_chats",
     "List the athlete's chats.",
-    {},
-    async () => {
-      const data = await intervalsFetch(`/athlete/${athlete()}/chats`);
+    { athlete_id: athleteIdField },
+    async ({ athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_list_chats");
+      const data = await intervalsFetch(`/athlete/${target}/chats`);
       return ok(data);
     },
   );
