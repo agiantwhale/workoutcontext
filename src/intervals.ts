@@ -3554,19 +3554,6 @@ export function registerIntervalsTools(
   );
 
   server.tool(
-    "intervals_apply_sport_setting",
-    "Apply a sport-settings entry (recompute matching activities, etc.).",
-    { id: z.string().min(1) , athlete_id: athleteIdField},
-    async ({ id, athlete_id }) => {
-      const target = coachTarget(athlete_id, "intervals_apply_sport_setting");
-      const data = await intervalsFetch(`/athlete/${target}/sport-settings/${enc(id)}/apply`,
-        { method: "PUT" },
-      );
-      return ok(data);
-    },
-  );
-
-  server.tool(
     "intervals_get_sport_setting_matching_activities",
     "List activities that match a sport-settings entry's filters.",
     { id: z.string().min(1) , athlete_id: athleteIdField},
