@@ -106,6 +106,15 @@ test("steps: distance/duration keys, target forms, cadence, label", () => {
   assert.ok(props(props(ramp, "from"), "pct") && props(props(ramp, "from"), "watts"));
   // Cadence is an rpm number or a [lo,hi] range; label is a non-empty string.
   assert.equal(anyOf(props(step, "cadence")).length, 2);
+  // Secondary target: exactly one of pace_pct / pace_zone, no "SS" in zones.
+  const secondary = props(step, "secondary_target");
+  assert.equal(secondary.additionalProperties, false);
+  assert.ok(props(secondary, "pace_pct"));
+  assert.ok(props(secondary, "pace_zone"));
+  assert.equal(anyOf(props(secondary, "pace_pct")).length, 2);
+  const paceZoneForms = anyOf(props(secondary, "pace_zone"));
+  assert.equal(paceZoneForms.length, 2);
+  assert.ok(!paceZoneForms.some((f) => f.const === "SS"));
   assert.equal(props(step, "label").minLength, 1);
   assert.deepEqual(props(step, "type").enum, ["work", "recovery"]);
 });

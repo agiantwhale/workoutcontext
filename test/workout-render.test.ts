@@ -186,6 +186,115 @@ test("target form: cadence is secondary and appends after the target", () => {
   assert.ok(ranged.includes("- 10m 85% 90-100rpm"));
 });
 
+test("target form: secondary pace target renders after the primary", () => {
+  const { description } = renderWorkoutDescription(
+    parseWorkoutJson(
+      workout(
+        [step({ mi: 12 }, { pct: [65, 80] }, { secondary_target: { pace_pct: 75 } })],
+        "power",
+        { sport: "Run" },
+      ),
+    ),
+  );
+  assert.ok(description.includes("- 12mi 65-80% 75% Pace"));
+  const { description: zoned } = renderWorkoutDescription(
+    parseWorkoutJson(
+      workout(
+        [step({ mi: 12 }, { zone: [1, 2] }, { secondary_target: { pace_zone: 1 } })],
+        "power",
+        { sport: "Run" },
+      ),
+    ),
+  );
+  assert.ok(zoned.includes("- 12mi Z1-Z2 Power Z1 Pace"));
+  // HR primary: pct renders % LTHR, pace secondary after it.
+  const { description: hr } = renderWorkoutDescription(
+    parseWorkoutJson(
+      workout(
+        [step({ mi: 12 }, { pct: [65, 80] }, { secondary_target: { pace_pct: 75 } })],
+        "hr",
+      ),
+    ),
+  );
+  assert.ok(hr.includes("- 12mi 65-80% LTHR 75% Pace"));
+  // Ranges + cadence order: primary, pace secondary, cadence.
+  const { description: ranged } = renderWorkoutDescription(
+    parseWorkoutJson(
+      workout(
+        [
+          step(
+            { mi: 12 },
+            { pct: [65, 80] },
+            { secondary_target: { pace_pct: [70, 80] }, cadence: 90 },
+          ),
+        ],
+        "power",
+        { sport: "Run" },
+      ),
+    ),
+  );
+  assert.ok(ranged.includes("- 12mi 65-80% 70-80% Pace 90rpm"));
+  // Round-trip: the comment parses back with the secondary intact.
+  const extracted = extractWorkoutFromDescription(description);
+  const extractedStep = (extracted?.sections[0]?.steps[0] ?? {}) as unknown as Record<
+    string,
+    unknown
+  >;
+  assert.deepEqual(extractedStep.secondary_target, { pace_pct: 75 });
+});
+
+test("secondary_target: rejected with a pace primary, a ramp primary, metric pace, or two pace forms", () => {
+  const bad = [
+    // Pace primary + secondary.
+    workout(
+      [step({ mi: 12 }, { pace: "8:37/mi" }, { secondary_target: { pace_pct: 75 } })],
+      "pace",
+    ),
+    // Ramp primary + secondary.
+    workout(
+      [
+        step(
+          { minutes: 10 },
+          { ramp: { from: { pct: 50 }, to: { pct: 75 } } },
+          { secondary_target: { pace_pct: 75 } },
+        ),
+      ],
+      "power",
+    ),
+    // Metric pace + secondary (pct already is the pace target there).
+    workout(
+      [step({ mi: 12 }, { pct: 75 }, { secondary_target: { pace_pct: 75 } })],
+      "pace",
+    ),
+    // Two pace forms in one secondary.
+    workout(
+      [
+        step(
+          { mi: 12 },
+          { pct: [65, 80] },
+          { secondary_target: { pace_pct: 75, pace_zone: 1 } },
+        ),
+      ],
+      "power",
+      { sport: "Run" },
+    ),
+    // Empty secondary.
+    workout(
+      [step({ mi: 12 }, { pct: [65, 80] }, { secondary_target: {} })],
+      "power",
+      { sport: "Run" },
+    ),
+  ];
+  for (const w of bad) {
+    assert.throws(
+      () => parseWorkoutJson(w),
+      (e: unknown) =>
+        e instanceof Error && e.message.startsWith("[WORKOUT_VALIDATION]"),
+      `expected WORKOUT_VALIDATION for ${JSON.stringify(w)}`,
+    );
+  }
+});
+
 test("length forms: km, m (renders mtr), seconds, hours", () => {
   const { description } = renderWorkoutDescription(
     parseWorkoutJson(
