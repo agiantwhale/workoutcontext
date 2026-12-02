@@ -4108,13 +4108,11 @@ export function registerIntervalsTools(
   server.tool(
     "intervals_get_mmp_model",
     "Get the athlete's mean-maximal-power model fit.",
-    { type: z.string().optional() , athlete_id: athleteIdField},
+    { type: z.string().describe("Activity type, e.g. Ride"), athlete_id: athleteIdField },
     async ({ type, athlete_id }) => {
       const target = coachTarget(athlete_id, "intervals_get_mmp_model");
-      const qs = new URLSearchParams();
-      if (type !== undefined) qs.set("type", type);
-      const suffix = qs.toString() ? `?${qs}` : "";
-      const data = await intervalsFetch(`/athlete/${target}/mmp-model${suffix}`,
+      const qs = new URLSearchParams({ type });
+      const data = await intervalsFetch(`/athlete/${target}/mmp-model?${qs}`,
       );
       return ok(data);
     },
