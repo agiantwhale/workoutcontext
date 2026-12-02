@@ -2379,10 +2379,23 @@ export function registerIntervalsTools(
       const target = coachTarget(athlete_id, "intervals_delete_events_in_range");
       const qs = new URLSearchParams();
       qs.set("oldest", oldest);
-      qs.set(
-        "category",
-        Array.isArray(category) ? category.join(",") : category,
-      );
+      // A JSON-array string ('["WORKOUT"]') is not a documented shape, but
+      // callers send it; parse it to the comma-separated form instead of
+      // passing the literal text through (Intervals 422s on it).
+      let categoryParam: string;
+      if (Array.isArray(category)) {
+        categoryParam = category.join(",");
+      } else {
+        try {
+          const parsed: unknown = JSON.parse(category);
+          categoryParam = Array.isArray(parsed)
+            ? parsed.map(String).join(",")
+            : category;
+        } catch {
+          categoryParam = category;
+        }
+      }
+      qs.set("category", categoryParam);
       if (newest !== undefined) qs.set("newest", newest);
       if (createdById !== undefined) qs.set("createdById", createdById);
       const data = await intervalsFetch(`/athlete/${target}/events?${qs}`, {
@@ -3926,7 +3939,7 @@ export function registerIntervalsTools(
       .union([z.array(activityFilterSchema), z.string()])
       .optional()
       .describe(
-        "Activity filters — an array of {field_id, operator, value} objects (e.g. [{field_id:'type',operator:'=',value:['Run']}]); a JSON string of the same also works.",
+        "Activity filters — an array of {field_id, operator, value} objects (e.g. [{field_id:'type',operator:'=',value:['Run']}]); a JSON string of the same also works. Values are per-field: the indoor filter takes 'indoor'/'outdoor' strings (not booleans), and power_meter_serial takes a single string (not an array).",
       ),
   };
 
@@ -4002,17 +4015,17 @@ export function registerIntervalsTools(
     f1: z
       .union([z.array(activityFilterSchema), z.string()])
       .describe(
-        "Filter set 1 — an array of {field_id, operator, value} objects (e.g. [{field_id:'type',operator:'=',value:['Run']}]); a JSON string of the same also works.",
+        "Filter set 1 — an array of {field_id, operator, value} objects (e.g. [{field_id:'type',operator:'=',value:['Run']}]); a JSON string of the same also works. Values are per-field: the indoor filter takes 'indoor'/'outdoor' strings (not booleans), and power_meter_serial takes a single string (not an array).",
       ),
     f2: z
       .union([z.array(activityFilterSchema), z.string()])
       .describe(
-        "Filter set 2 — an array of {field_id, operator, value} objects; a JSON string of the same also works.",
+        "Filter set 2 — an array of {field_id, operator, value} objects; a JSON string of the same also works. Values are per-field: the indoor filter takes 'indoor'/'outdoor' strings (not booleans), and power_meter_serial takes a single string (not an array).",
       ),
     f3: z
       .union([z.array(activityFilterSchema), z.string()])
       .describe(
-        "Filter set 3 — an array of {field_id, operator, value} objects; a JSON string of the same also works.",
+        "Filter set 3 — an array of {field_id, operator, value} objects; a JSON string of the same also works. Values are per-field: the indoor filter takes 'indoor'/'outdoor' strings (not booleans), and power_meter_serial takes a single string (not an array).",
       ),
     newest: z.string().optional(),
     curves: z
@@ -4025,7 +4038,7 @@ export function registerIntervalsTools(
       .union([z.array(activityFilterSchema), z.string()])
       .optional()
       .describe(
-        "Base filters — an array of {field_id, operator, value} objects; a JSON string of the same also works.",
+        "Base filters — an array of {field_id, operator, value} objects; a JSON string of the same also works. Values are per-field: the indoor filter takes 'indoor'/'outdoor' strings (not booleans), and power_meter_serial takes a single string (not an array).",
       ),
     athlete_id: athleteIdField,
   };
