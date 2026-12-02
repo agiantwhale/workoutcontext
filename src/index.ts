@@ -13,6 +13,7 @@ import { isProviderEnabled, PROVIDER_UIS } from "./auth-handler.js";
 import { connectShimDescription, connectShimSteps } from "./connect-shim-text.js";
 import { registerDebugTraceTool } from "./debug-trace.js";
 import { createLogger, toolCallErrorNote } from "./logging.js";
+import { withClampedKvExpiration } from "./kv-clamp.js";
 import { registerServerVersionTool } from "./server-version.js";
 import { registerSetupStatusTool } from "./setup-status.js";
 import { GIT_COMMIT_SHORT } from "./generated/commit.js";
@@ -456,5 +457,18 @@ const oauthProvider = new OAuthProvider({
 });
 
 export default {
-  fetch: oauthProvider.fetch.bind(oauthProvider),
+  fetch(request: Request, env: Env, ctx: ExecutionContext) {
+    // Clamp absolute KV expirations at the binding boundary. The OAuth
+    // library stores grants with an absolute `expiration` equal to the
+    // grant's expiry, and KV rejects anything under 60s out — which 400s
+    // POST /token refreshes in the last minute of a refresh token's life
+    // (Dec 1 + Nov 25, 2026). The clamp only extends a nearly-dead row by
+    // seconds; the library still enforces the real expiry from the stored
+    // data, so nothing outlives its grant.
+    return oauthProvider.fetch(
+      request,
+      { ...env, OAUTH_KV: withClampedKvExpiration(env.OAUTH_KV) },
+      ctx,
+    );
+  },
 };
