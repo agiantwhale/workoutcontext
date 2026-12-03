@@ -186,6 +186,23 @@ test("extractIntervalsList throws on an unexpected shape", () => {
   assert.throws(() => extractIntervalsList(null), /unexpected shape/);
 });
 
+test("extractIntervalsList names the received shape in the error", () => {
+  // Object without icu_intervals: keys + truncated JSON preview.
+  assert.throws(
+    () => extractIntervalsList({ id: "i1", analyzed: null }),
+    /received object keys=\[id, analyzed\] \{"id":"i1","analyzed":null\}/,
+  );
+  // Null and primitives: type/value, not a bare "unexpected shape".
+  assert.throws(() => extractIntervalsList(null), /received null/);
+  assert.throws(() => extractIntervalsList("oops"), /received string: oops/);
+  // icu_intervals present but not an array (e.g. null on a fresh upload)
+  // is still an error, and the shape names the null.
+  assert.throws(
+    () => extractIntervalsList({ id: "i1", icu_intervals: null }),
+    /received object keys=\[id, icu_intervals\]/,
+  );
+});
+
 test("findIntervalByPosition matches on start/end and returns undefined otherwise", () => {
   const intervals = [
     { id: 11, start_index: 0, end_index: 100 },
