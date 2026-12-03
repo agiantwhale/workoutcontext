@@ -245,12 +245,13 @@ export function mapCoachCallError(
 export type IntervalsFetch = (
   path: string,
   init?: RequestInit,
+  options?: { rawOnParseError?: boolean },
 ) => Promise<unknown>;
 
 export function createIntervalsFetch(
   getAccessToken: () => Promise<string>,
 ): IntervalsFetch {
-  return async (path: string, init: RequestInit = {}) => {
+  return async (path: string, init: RequestInit = {}, options: { rawOnParseError?: boolean } = {}) => {
     const headers = new Headers(init.headers);
     headers.set("Authorization", `Bearer ${await getAccessToken()}`);
     headers.set("Accept", "application/json");
@@ -261,7 +262,16 @@ export function createIntervalsFetch(
     if (!res.ok) {
       throw new IntervalsHttpError(init.method ?? "GET", path, res.status, text);
     }
-    return text ? JSON.parse(text) : null;
+    if (!text) return null;
+    try {
+      return JSON.parse(text);
+    } catch (e) {
+      // Some endpoints return non-JSON on success (e.g. a .zwo workout
+      // download is XML). Callers that opt in get the raw text instead
+      // of a parse failure; everyone else keeps the loud error.
+      if (options.rawOnParseError) return text;
+      throw e;
+    }
   };
 }
 
@@ -2306,7 +2316,7 @@ export function registerIntervalsTools(
 
   server.tool(
     "intervals_download_event",
-    "Download a calendar event's workout file (defaults to JSON; pass ext like '.zwo', '.mrc' to get other formats — server may return non-JSON which will fail to parse).",
+    "Download a calendar event's workout file (defaults to JSON; pass ext like '.zwo', '.mrc' to get other formats — a non-JSON response is returned as raw text).",
     {
       eventId: z.number().int(),
       ext: z
@@ -2318,6 +2328,8 @@ export function registerIntervalsTools(
     async ({ eventId, ext, athlete_id }) => {
       const target = coachTarget(athlete_id, "intervals_download_event");
       const data = await intervalsFetch(`/athlete/${target}/events/${enc(eventId)}/download${ext ?? ""}`,
+        {},
+        { rawOnParseError: true },
       );
       return ok(data);
     },
