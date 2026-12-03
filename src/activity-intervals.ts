@@ -176,12 +176,21 @@ export function extractIntervalsList(data: unknown): Array<IntervalRecord> {
   if (Array.isArray(data)) {
     return data as Array<IntervalRecord>;
   }
-  if (
-    typeof data === "object" &&
-    data !== null &&
-    Array.isArray((data as Record<string, unknown>).icu_intervals)
-  ) {
-    return (data as Record<string, unknown>).icu_intervals as Array<IntervalRecord>;
+  if (typeof data === "object" && data !== null) {
+    const intervals = (data as Record<string, unknown>).icu_intervals;
+    if (Array.isArray(intervals)) {
+      return intervals as Array<IntervalRecord>;
+    }
+    if (intervals === null) {
+      // Intervals returns icu_intervals: null for an activity whose
+      // intervals haven't been computed yet (verified live on staging,
+      // Dec 3, 2026: a fresh manual activity). No intervals yet is an
+      // empty list, not an error — the labeler falls back to plan
+      // windows or aborts cleanly (sparse streams), and the UPDATED
+      // event retries once intervals exist. Before this, the webhook
+      // fan-out failed on the race (athlete i816690, Nov 25 + Dec 3).
+      return [];
+    }
   }
   throw new Error(
     `intervals_get_activity_intervals returned an unexpected shape (expected an array or an object with icu_intervals) — received ${describeReceivedShape(data)}`,

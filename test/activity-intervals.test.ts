@@ -195,12 +195,18 @@ test("extractIntervalsList names the received shape in the error", () => {
   // Null and primitives: type/value, not a bare "unexpected shape".
   assert.throws(() => extractIntervalsList(null), /received null/);
   assert.throws(() => extractIntervalsList("oops"), /received string: oops/);
-  // icu_intervals present but not an array (e.g. null on a fresh upload)
-  // is still an error, and the shape names the null.
-  assert.throws(
-    () => extractIntervalsList({ id: "i1", icu_intervals: null }),
-    /received object keys=\[id, icu_intervals\]/,
+});
+
+test("extractIntervalsList treats a null icu_intervals as an empty list", () => {
+  // The exact shape Intervals returns for an activity whose intervals
+  // haven't been computed yet (verified live on staging, Dec 3, 2026).
+  assert.deepEqual(
+    extractIntervalsList({ id: "i1", analyzed: "2026-12-03", icu_intervals: null, icu_groups: null }),
+    [],
   );
+  assert.deepEqual(extractIntervalsList({ id: "i1", icu_intervals: null }), []);
+  // A missing key is still an error — only an explicit null means "not yet".
+  assert.throws(() => extractIntervalsList({ id: "i1" }), /received object keys=\[id\]/);
 });
 
 test("findIntervalByPosition matches on start/end and returns undefined otherwise", () => {
