@@ -143,23 +143,57 @@ export function isNoOpFlip(target: IntervalRecord, type: string): boolean {
   return target.type === type;
 }
 
+// Describe what was actually received so the next unexpected shape is
+// diagnosable from the log line alone (Dec 3, 2026: athlete i816690 hit
+// this twice — Nov 25 and Dec 3 — with no way to tell what Intervals
+// returned). Objects get their keys plus a truncated JSON preview;
+// anything else gets its type and a short preview. The intervals payload
+// carries only interval data (indexes, types, labels), no secrets.
+function describeReceivedShape(data: unknown): string {
+  if (data === null) return "null";
+  if (data === undefined) return "undefined";
+  if (typeof data !== "object") {
+    return `${typeof data}: ${String(data).slice(0, 200)}`;
+  }
+  if (Array.isArray(data)) return `array of length ${data.length}`;
+  const keys = Object.keys(data);
+  let preview: string;
+  try {
+    preview = JSON.stringify(data).slice(0, 300);
+  } catch {
+    preview = "<unserializable>";
+  }
+  return `object keys=[${keys.join(", ")}] ${preview}`;
+}
+
 // Unwrap a GET /activity/{id}/intervals response into the interval list.
 // The endpoint returns an object `{id, analyzed, icu_intervals: [...],
 // icu_groups}`, not a bare array (verified live on staging, Nov 8, 2026).
-// A bare array is still accepted defensively. Anything else is an error.
+// A bare array is still accepted defensively. Anything else is an error —
+// and the error now names the received shape, so the next occurrence is
+// diagnosable instead of a mystery.
 export function extractIntervalsList(data: unknown): Array<IntervalRecord> {
   if (Array.isArray(data)) {
     return data as Array<IntervalRecord>;
   }
-  if (
-    typeof data === "object" &&
-    data !== null &&
-    Array.isArray((data as Record<string, unknown>).icu_intervals)
-  ) {
-    return (data as Record<string, unknown>).icu_intervals as Array<IntervalRecord>;
+  if (typeof data === "object" && data !== null) {
+    const intervals = (data as Record<string, unknown>).icu_intervals;
+    if (Array.isArray(intervals)) {
+      return intervals as Array<IntervalRecord>;
+    }
+    if (intervals === null) {
+      // Intervals returns icu_intervals: null for an activity whose
+      // intervals haven't been computed yet (verified live on staging,
+      // Dec 3, 2026: a fresh manual activity). No intervals yet is an
+      // empty list, not an error — the labeler falls back to plan
+      // windows or aborts cleanly (sparse streams), and the UPDATED
+      // event retries once intervals exist. Before this, the webhook
+      // fan-out failed on the race (athlete i816690, Nov 25 + Dec 3).
+      return [];
+    }
   }
   throw new Error(
-    "intervals_get_activity_intervals returned an unexpected shape (expected an array or an object with icu_intervals)",
+    `intervals_get_activity_intervals returned an unexpected shape (expected an array or an object with icu_intervals) — received ${describeReceivedShape(data)}`,
   );
 }
 
