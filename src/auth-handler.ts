@@ -2761,7 +2761,7 @@ function renderProviderSyncRows(
         <input type="hidden" name="enabled" value="${nextValue}" />
         <button type="submit" class="sync-row"${disabled ? " disabled" : ""} aria-label="${escape(`${action} strength workouts sync to Cadence`)}">${escape(`${stateEmoji} Strength workouts → Cadence`)}</button>
         <p class="sync-fields">Custom Intervals.icu fields: <code>CadenceStrength</code></p>
-        <p class="sync-fields">Stamps the done sets — rendered from the Hevy workout via the checked Hevy→Cadence map — onto the synced Intervals activity, so Cadence renders the logged sets. Needs the CadenceStrength custom field on your Intervals athlete; athletes without it get the stamp skipped, not a failed sync.</p>
+        <p class="sync-fields">Stamps the done sets — rendered from the Hevy workout via the checked Hevy→Cadence map — onto the synced Intervals activity, so <a href="https://apps.apple.com/app/id6811872692" target="_blank" rel="noopener noreferrer">Cadence</a> renders the logged sets. Needs the CadenceStrength custom field on your Intervals athlete; athletes without it get the stamp skipped, not a failed sync.</p>
         ${disabled ? `<p class="sync-hint">Connect Intervals.icu to enable.</p>` : ""}
       </form>`;
   }
