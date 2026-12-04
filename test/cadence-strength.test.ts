@@ -1,0 +1,230 @@
+// Unit tests for src/cadence-strength.ts (pure, zod-only).
+// Fixtures are Jae's Dec 4, 2026 GW Full Body C Hevy workout
+// (450ddb07-30df-46ac-bea2-d8824ab2f2c6) and its routine prescription —
+// values verified live against the Cadence test event 164353817 and the
+// test activity i218399762 (both deleted after the check).
+
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  HEVY_CADENCE_MAP,
+  lookupCadenceEntry,
+  measureFromSets,
+  slugifyHevyTitle,
+  renderCadencePlanFromRoutine,
+  renderCadenceDoneFromWorkout,
+  cadencePlanComment,
+  cadenceDoneField,
+  extractCadencePlan,
+  CadencePlanSchema,
+  CadenceDoneSchema,
+} from "../src/cadence-strength.ts";
+
+// Hevy template ids for the Dec 4 C routine (hevy_list_routines).
+const IDS = {
+  jumpSquat: "70D4EBBF", // Jump Squat
+  boxJump: "56092DD1", // Box Jump
+  jumpingLunge: "5CC07A1F", // Jumping Lunge
+  latPulldown: "4E5257DE", // Lat Pulldown - Close Grip (Cable)
+  inclineBench: "07B38369", // Incline Bench Press (Dumbbell)
+  bulgarian: "B5D3A742", // Bulgarian Split Squat (Dumbbell)
+  calfRaise: "062AB91A", // Seated Calf Raise
+};
+
+test("map coverage: 426 of 451 Hevy built-ins mapped, all measures valid", () => {
+  assert.equal(Object.keys(HEVY_CADENCE_MAP).length, 426);
+  for (const e of Object.values(HEVY_CADENCE_MAP)) {
+    assert.ok(
+      ["weight_reps", "assisted_reps", "weighted_reps", "reps", "time", "weight_time", "distance_time", "weight_distance"].includes(e.m),
+      e.t,
+    );
+    assert.ok(e.c.length > 0 && e.t.length > 0);
+  }
+});
+
+test("map: Jae's C-routine templates resolve to the Dec 4 verified entries", () => {
+  assert.equal(lookupCadenceEntry("4E5257DE")?.c, "close-grip-lat-pull-down");
+  assert.equal(lookupCadenceEntry("B5D3A742")?.c, "bulgarian-squat-with-dumbbells");
+  assert.equal(lookupCadenceEntry("B5D3A742")?.i, 2);
+  assert.equal(lookupCadenceEntry("B5D3A742")?.p, true);
+  assert.equal(lookupCadenceEntry("062AB91A")?.c, "sitting-calf-raises");
+  assert.equal(lookupCadenceEntry("not-a-template-id"), undefined);
+  assert.equal(lookupCadenceEntry(null), undefined);
+});
+
+// C routine prescription, as built by buildHevyRoutinePrescription
+// (template ids resolved from the map; set values from Hevy Dec 4).
+function cRoutine() {
+  const ex = (
+    templateId: string,
+    title: string,
+    sets: { type: string; weight_kg: number | null; reps: number | null }[],
+    rest: number | null = null,
+  ) => ({
+    template_id: templateId,
+    title,
+    rest_seconds: rest,
+    sets: sets.map((s) => ({ ...s, distance_meters: null, duration_seconds: null, rpe: null })),
+  });
+  return {
+    exercises: [
+      ex(IDS.jumpSquat, "Jump Squat", [
+        { type: "normal", weight_kg: null, reps: 9 },
+        { type: "normal", weight_kg: null, reps: 9 },
+      ]),
+      ex(IDS.boxJump, "Box Jump", [
+        { type: "normal", weight_kg: null, reps: 11 },
+        { type: "normal", weight_kg: null, reps: 11 },
+      ]),
+      ex(IDS.jumpingLunge, "Jumping Lunge", [
+        { type: "normal", weight_kg: null, reps: 14 },
+        { type: "normal", weight_kg: null, reps: 14 },
+      ]),
+      ex(IDS.latPulldown, "Close Grip Lat Pulldown (Cable)", [
+        { type: "warmup", weight_kg: 31.75, reps: 12 },
+        { type: "normal", weight_kg: 31.75, reps: 10 },
+        { type: "normal", weight_kg: 31.75, reps: 10 },
+        { type: "normal", weight_kg: 31.75, reps: 10 },
+      ]),
+      ex(IDS.inclineBench, "Incline Bench Press (Dumbbell)", [
+        { type: "normal", weight_kg: 40.82, reps: 8 },
+        { type: "normal", weight_kg: 40.82, reps: 8 },
+        { type: "normal", weight_kg: 40.82, reps: 8 },
+      ]),
+      ex(IDS.bulgarian, "Bulgarian Split Squat (Dumbbell)", [
+        { type: "normal", weight_kg: 13.61, reps: 10 },
+        { type: "normal", weight_kg: 13.61, reps: 10 },
+        { type: "normal", weight_kg: 13.61, reps: 10 },
+      ]),
+    ],
+  };
+}
+
+test("plan render: Dec 4 C routine — per-hand kg, per-side, warmup", () => {
+  const plan = renderCadencePlanFromRoutine(cRoutine());
+  assert.equal(plan.cadence, "strength");
+  assert.equal(plan.v, 1);
+  assert.equal(plan.exercises.length, 6);
+  const [js, bj, jl, pd, bench, bulg] = plan.exercises;
+  assert.equal(js.measure, "reps");
+  assert.deepEqual(js.sets, [{ reps: 9 }, { reps: 9 }]);
+  assert.equal(bj.exercise.id, "box-jumps");
+  assert.equal(jl.per_side, true);
+  assert.equal(pd.sets[0].type, "warmup");
+  assert.equal(pd.sets[0].kg, 31.75);
+  // Bench: Hevy 40.82 kg combined → 20.41 kg/hand (implements 2).
+  assert.equal(bench.exercise.id, "incline-bench-press-dumbbell");
+  assert.equal(bench.implements, 2);
+  assert.equal(bench.sets[0].kg, 20.41);
+  // Bulgarian: Hevy 13.61 kg combined → 6.8 kg/hand, per-side.
+  assert.equal(bulg.per_side, true);
+  assert.equal(bulg.sets[0].kg, 6.8);
+  // Validates against the published plan schema shape.
+  assert.ok(CadencePlanSchema.safeParse(plan).success);
+});
+
+test("done render: Dec 4 C workout — bodyweight included, RPE dropped", () => {
+  const workout = {
+    exercises: cRoutine().exercises.map((ex) => ({
+      exercise_template_id: ex.template_id,
+      title: ex.title,
+      sets: ex.sets.map((s) => ({ type: s.type, weight_kg: s.weight_kg, reps: s.reps, rpe: 8 })),
+    })),
+  };
+  const done = renderCadenceDoneFromWorkout(workout, 62.63);
+  assert.equal(done.bodyweight, 62.63);
+  assert.equal(done.exercises.length, 6);
+  // No RPE anywhere in the emitted JSON.
+  assert.ok(!JSON.stringify(done).includes("rpe"));
+  assert.ok(CadenceDoneSchema.safeParse(done).success);
+});
+
+test("done render: no bodyweight sets → bodyweight omitted", () => {
+  const done = renderCadenceDoneFromWorkout(
+    {
+      exercises: [
+        {
+          exercise_template_id: "4E5257DE",
+          title: "Close Grip Lat Pulldown (Cable)",
+          sets: [{ type: "normal", weight_kg: 31.75, reps: 10 }],
+        },
+      ],
+    },
+    62.63,
+  );
+  assert.equal(done.bodyweight, undefined);
+});
+
+test("fallback: unknown template id renders by name, measure from sets", () => {
+  const plan = renderCadencePlanFromRoutine({
+    exercises: [
+      {
+        template_id: "00000000-0000-0000-0000-000000000000",
+        title: "Pogo Hop",
+        rest_seconds: null,
+        sets: [{ type: "normal", weight_kg: null, reps: 10, distance_meters: null, duration_seconds: null, rpe: null }],
+      },
+    ],
+  });
+  assert.equal(plan.exercises[0].exercise.id, "pogo-hop");
+  assert.equal(plan.exercises[0].exercise.name, "Pogo Hop");
+  assert.equal(plan.exercises[0].measure, "reps");
+});
+
+test("measureFromSets covers the Hevy type matrix", () => {
+  assert.equal(measureFromSets([{ weight_kg: 20, reps: 8 }]), "weight_reps");
+  assert.equal(measureFromSets([{ reps: 10 }]), "reps");
+  assert.equal(measureFromSets([{ duration_seconds: 60 }]), "time");
+  assert.equal(measureFromSets([{ weight_kg: 10, duration_seconds: 30 }]), "weight_time");
+  assert.equal(measureFromSets([{ duration_seconds: 60, distance_meters: 100 }]), "distance_time");
+  assert.equal(measureFromSets([{ weight_kg: 20, distance_meters: 10 }]), "weight_distance");
+});
+
+test("slugifyHevyTitle", () => {
+  assert.equal(slugifyHevyTitle("Pogo Hop"), "pogo-hop");
+  assert.equal(slugifyHevyTitle("Squat (Smith Machine)"), "squat-smith-machine");
+  assert.equal(slugifyHevyTitle(""), "exercise");
+});
+
+test("comment: one line, escaped, round-trips via extract", () => {
+  const plan = renderCadencePlanFromRoutine(cRoutine());
+  const comment = cadencePlanComment(plan);
+  assert.ok(comment.startsWith("<!-- cadence-strength: {"));
+  assert.ok(comment.endsWith(" -->"));
+  assert.ok(!comment.includes("\n"));
+  const desc = `Notes here.\n\n${comment}`;
+  const back = extractCadencePlan(desc);
+  assert.deepEqual(back, plan);
+  assert.equal(extractCadencePlan("no comment here"), null);
+  assert.equal(extractCadencePlan(null), null);
+});
+
+test("comment: '--' in JSON throws", () => {
+  const bad = renderCadencePlanFromRoutine(cRoutine());
+  // Force a '--' into a name to prove the guard fires.
+  bad.exercises[0].exercise.name = "A--B";
+  assert.throws(() => cadencePlanComment(bad), /--/);
+});
+
+test("done field: compact JSON string, parses back", () => {
+  const done = renderCadenceDoneFromWorkout(
+    {
+      exercises: [
+        {
+          exercise_template_id: "4E5257DE",
+          title: "Close Grip Lat Pulldown (Cable)",
+          sets: [{ type: "warmup", weight_kg: 31.75, reps: 12 }],
+        },
+      ],
+    },
+    null,
+  );
+  const field = cadenceDoneField(done);
+  assert.ok(!field.includes("\n"));
+  assert.deepEqual(JSON.parse(field), JSON.parse(JSON.stringify(done)));
+});
+
+test("empty routine / workout throws", () => {
+  assert.throws(() => renderCadencePlanFromRoutine({ exercises: [] }), /exercises/);
+  assert.throws(() => renderCadenceDoneFromWorkout({ exercises: [] }), /exercises/);
+});

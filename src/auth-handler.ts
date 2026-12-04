@@ -209,6 +209,9 @@ export const AuthHandler = {
     if (url.pathname === "/settings/sync-toggle" && request.method === "POST") {
       return handleSettingsSyncToggle(request, env);
     }
+    if (url.pathname === "/settings/cadence-sync-toggle" && request.method === "POST") {
+      return handleSettingsCadenceSyncToggle(request, env);
+    }
     if (url.pathname === "/settings/hevy/rotate-webhook-token" && request.method === "POST") {
       return handleHevyRotateWebhookToken(request, env);
     }
@@ -1218,7 +1221,9 @@ async function handleHevyWebhook(request: Request, env: Env): Promise<Response> 
   }
 
   try {
-    const result = await syncHevyWorkoutToIntervals(env, userId, workoutId);
+    const result = await syncHevyWorkoutToIntervals(env, userId, workoutId, {
+      log: createLogger(userId),
+    });
     console.log(
       `[hevy/webhook] userId=${userId} synced workoutId=${workoutId}:`,
       JSON.stringify(result),
@@ -1667,6 +1672,20 @@ async function handleSettingsDisconnect(
     }
   }
 
+  // The Cadence stamp is a sub-option of the hevy→intervals sync: it
+  // writes into Intervals from Hevy, so disconnecting either side clears
+  // it — same "must re-opt-in after reconnect" semantics as the
+  // registry syncs above.
+  if (provider === "intervals" || provider === "hevy") {
+    const current = await getUserSettings(env.OAUTH_KV, session.userId);
+    if (current.cadenceStrengthSync) {
+      await setUserSettings(env.OAUTH_KV, session.userId, {
+        ...current,
+        cadenceStrengthSync: false,
+      });
+    }
+  }
+
   // Note: we leave the identity index entry in place so re-adding the same
   // provider account later links back to this user. Only the cred is removed.
   await deleteCred(env.OAUTH_KV, session.userId, provider);
@@ -1740,6 +1759,56 @@ async function handleSettingsSyncToggle(
   await setUserSettings(env.OAUTH_KV, session.userId, {
     ...current,
     syncs: { ...(current.syncs ?? {}), [syncKey(source, dest)]: enabled },
+  });
+  return Response.redirect(new URL("/settings", request.url).toString(), 302);
+}
+
+// Toggles the Cadence strength stamp (UserSettings.cadenceStrengthSync).
+// Same guards as handleSettingsSyncToggle, adapted: the stamp is a
+// sub-option of the hevy→intervals sync, so Hevy must be connected to
+// change it, and enabling additionally requires Intervals connected
+// (the field is written there). Disabling is always allowed.
+async function handleSettingsCadenceSyncToggle(
+  request: Request,
+  env: Env,
+): Promise<Response> {
+  const session = await readSession(env.OAUTH_KV, request);
+  if (!session) return Response.redirect(new URL("/login", request.url).toString(), 302);
+  if (!isFormPost(request)) return new Response("Expected form POST", { status: 415 });
+
+  const form = await request.formData();
+  const enabled = form.get("enabled") === "1";
+
+  const active = new Set(activeProviders(env).map((p) => p.name));
+  if (!active.has("hevy") || !active.has("intervals")) {
+    return new Response("Cadence sync target not enabled in this environment", { status: 400 });
+  }
+
+  const hevyCred = await getCred(env.OAUTH_KV, session.userId, "hevy");
+  if (!hevyCred) {
+    return renderSettingsPage(
+      env,
+      session,
+      "hevy",
+      "Connect Hevy before changing its sync settings.",
+    );
+  }
+  if (enabled) {
+    const intervalsCred = await getCred(env.OAUTH_KV, session.userId, "intervals");
+    if (!intervalsCred) {
+      return renderSettingsPage(
+        env,
+        session,
+        "hevy",
+        "Connect Intervals.icu first — Cadence sync writes there.",
+      );
+    }
+  }
+
+  const current = await getUserSettings(env.OAUTH_KV, session.userId);
+  await setUserSettings(env.OAUTH_KV, session.userId, {
+    ...current,
+    cadenceStrengthSync: enabled,
   });
   return Response.redirect(new URL("/settings", request.url).toString(), 302);
 }
@@ -2629,6 +2698,7 @@ function renderProviderSyncRows(
   source: ProviderName,
   syncs: Record<string, boolean>,
   destConnected: Record<string, boolean>,
+  cadenceStrengthSync?: boolean,
 ): string {
   const active = new Set(activeProviders(env).map((p) => p.name));
   const rows = syncsForSource(source).filter((s) => active.has(s.dest));
@@ -2673,10 +2743,34 @@ function renderProviderSyncRows(
       </form>`;
   }).join("\n");
 
+  // Cadence stamp row (Hevy card only): a sub-option of the
+  // hevy→intervals sync, not a registry entry — the registry keys by
+  // (source, dest) and that pair is already taken. Same row shape as the
+  // registry rows, posting to its own endpoint. Only renders when
+  // Intervals is active in this env; the button disables when Intervals
+  // isn't connected, mirroring the registry rows' disabled state.
+  let cadenceRow = "";
+  if (source === "hevy" && active.has("intervals")) {
+    const enabled = cadenceStrengthSync === true;
+    const disabled = !destConnected["intervals"];
+    const stateEmoji = enabled ? "🟢" : "⚪";
+    const action = enabled ? "Turn off" : "Turn on";
+    const nextValue = enabled ? "" : "1";
+    cadenceRow = `
+      <form method="POST" action="/settings/cadence-sync-toggle" class="sync-toggle-row">
+        <input type="hidden" name="enabled" value="${nextValue}" />
+        <button type="submit" class="sync-row"${disabled ? " disabled" : ""} aria-label="${escape(`${action} strength workouts sync to Cadence`)}">${escape(`${stateEmoji} Strength workouts → Cadence`)}</button>
+        <p class="sync-fields">Custom Intervals.icu fields: <code>CadenceStrength</code></p>
+        <p class="sync-fields">Stamps the done sets — rendered from the Hevy workout via the checked Hevy→Cadence map — onto the synced Intervals activity, so Cadence renders the logged sets. Needs the CadenceStrength custom field on your Intervals athlete; athletes without it get the stamp skipped, not a failed sync.</p>
+        ${disabled ? `<p class="sync-hint">Connect Intervals.icu to enable.</p>` : ""}
+      </form>`;
+  }
+
   return `
     <div class="sync-block">
       <p class="sync-block-label">${blockLabel}</p>
       ${rowsHtml}
+      ${cadenceRow}
     </div>`;
 }
 
@@ -2848,6 +2942,7 @@ async function renderSettingsPage(
           ui.name,
           userSettings.syncs ?? {},
           destConnected,
+          userSettings.cadenceStrengthSync,
         );
         const webhookBlock =
           ui.name === "hevy" && hevyWebhookToken

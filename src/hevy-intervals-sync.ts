@@ -22,9 +22,15 @@
 // Re-firing the webhook for the same workoutId is a no-op or update.
 
 import type { Env } from "./index.js";
-import { getCred, setCred } from "./storage.js";
+import { getCred, getUserSettings, setCred } from "./storage.js";
 import { INTERVALS_OAUTH } from "./intervals.js";
 import { makeAccessTokenGetter } from "./oauth.js";
+import { createLogger, type Logger } from "./logging.js";
+import { isCadenceSyncEnabled } from "./sync-registry.js";
+import {
+  cadenceDoneField,
+  renderCadenceDoneFromWorkout,
+} from "./cadence-strength.js";
 
 const HEVY_BASE = "https://api.hevyapp.com/v1";
 const INTERVALS_BASE = "https://intervals.icu/api/v1";
@@ -92,6 +98,11 @@ interface HevySet {
 
 interface HevyExercise {
   title?: string;
+  // Hevy's exercise-template id (hex UUID). The raw API carries it; the
+  // Cadence map is keyed by it, so the stamp path needs it. (The public
+  // API also returns it — earlier versions of this interface omitted it
+  // because the description renderer never used it.)
+  exercise_template_id?: string | null;
   superset_id?: number | null;
   notes?: string | null;
   sets?: HevySet[];
@@ -118,6 +129,13 @@ interface IntervalsActivity {
   external_id?: string | null;
   description?: string | null;
   kg_lifted?: number | null;
+  // Athlete's current weight in kg, as Intervals reports it. Feeds the
+  // Cadence done JSON's `bodyweight` when a bodyweight set counted.
+  icu_weight?: number | null;
+  // Cadence done-sets JSON (a JSON string). Present only when the athlete
+  // has created the custom field and a previous sync (or Cadence itself)
+  // wrote it. Read for the stamp idempotency check.
+  CadenceStrength?: string | null;
   // Session-level perceived exertion, integer 1-10. Populated from Hevy's
   // per-set RPE aggregated via calculateSessionRpe. Drives Intervals's
   // derived session_rpe (icu_rpe × moving_time_minutes).
@@ -404,15 +422,32 @@ async function updateIntervalsActivity(
 
 interface IntervalsAthlete {
   timezone?: string | null;
+  // Athlete weight in kg. Intervals reports it as `icu_weight` on
+  // activities; the athlete profile carries it under the same name when
+  // set (falls back to `weight` — the two spellings have both been seen
+  // across profile/activity payloads).
+  icu_weight?: number | null;
+  weight?: number | null;
 }
 
-async function getIntervalsAthleteTimezone(token: string): Promise<string | null> {
+// One profile fetch serves two needs: the TZ for start_date_local and the
+// weight for the Cadence done JSON's `bodyweight`. Failures are soft —
+// the sync proceeds with UTC times and no bodyweight rather than failing
+// a lift over a profile read.
+async function getIntervalsAthleteProfile(
+  token: string,
+  log: Logger,
+): Promise<{ timezone: string | null; weightKg: number | null }> {
   try {
     const data = (await intervalsFetch(token, `/athlete/0`)) as IntervalsAthlete | null;
-    return data?.timezone ?? null;
+    return {
+      timezone: data?.timezone ?? null,
+      weightKg: data?.icu_weight ?? data?.weight ?? null,
+    };
   } catch (e) {
-    console.error("[hevy/sync] could not fetch athlete timezone:", e);
-    return null;
+    const msg = e instanceof Error ? e.message : String(e);
+    log.info("hevy/sync", { step: "profile" }, `could not fetch athlete profile: ${msg}`);
+    return { timezone: null, weightKg: null };
   }
 }
 
@@ -445,13 +480,31 @@ export interface HevySyncResult {
   workoutId: string;
   activityId: string;
   created: boolean; // true if we minted a manual activity rather than enriching an existing one
+  // Cadence stamp outcome. `cadenceStamped` is true when the PUT went
+  // through; `cadenceSkipped` names the reason it did not (off, already
+  // stamped, no field on the athlete, or a stamp failure — the last of
+  // which is logged, not thrown, because the activity itself is synced).
+  cadenceStamped: boolean;
+  cadenceSkipped?: string | null;
+}
+
+export interface HevySyncOptions {
+  // Stamp the CadenceStrength field on the synced activity. When omitted
+  // the user's /settings toggle decides (task 4); an explicit true/false
+  // overrides it for this call (the manual tool's flag).
+  syncCadence?: boolean;
+  // Bound structured logger (built from the user id). When omitted the
+  // sync builds one from userId, so every line carries the user.
+  log?: Logger;
 }
 
 export async function syncHevyWorkoutToIntervals(
   env: Env,
   userId: string,
   workoutId: string,
+  opts?: HevySyncOptions,
 ): Promise<HevySyncResult> {
+  const log = opts?.log ?? createLogger(userId);
   const apiKey = await hevyApiKey(env, userId);
   const workout = await fetchHevyWorkout(apiKey, workoutId);
 
@@ -466,6 +519,10 @@ export async function syncHevyWorkoutToIntervals(
 
   const getIntervalsToken = intervalsAccessTokenGetter(env, userId);
   const intervalsToken = await getIntervalsToken();
+
+  // One profile fetch serves the create path (TZ for start_date_local)
+  // and the Cadence stamp (weight for `bodyweight`).
+  const profile = await getIntervalsAthleteProfile(intervalsToken, log);
 
   const extId = activityExternalId(workoutId);
   const title = workoutTitle(workout);
@@ -489,8 +546,7 @@ export async function syncHevyWorkoutToIntervals(
   let created = false;
 
   if (!match) {
-    const tz = await getIntervalsAthleteTimezone(intervalsToken);
-    const startLocal = utcMsToLocalNaive(startUtcMs, tz);
+    const startLocal = utcMsToLocalNaive(startUtcMs, profile.timezone);
     const createBody: Record<string, unknown> = {
       start_date_local: startLocal,
       type: "WeightTraining",
@@ -504,8 +560,10 @@ export async function syncHevyWorkoutToIntervals(
     if (trainingLoad != null) createBody.icu_training_load = trainingLoad;
     match = await createIntervalsManualActivity(intervalsToken, createBody);
     created = true;
-    console.log(
-      `[hevy/sync] created Intervals activity ${match.id} for workout=${workoutId} (no prior match)`,
+    log.info(
+      "hevy/sync",
+      { activityId: match.id, workoutId },
+      "created Intervals activity (no prior match)",
     );
   }
 
@@ -546,5 +604,62 @@ export async function syncHevyWorkoutToIntervals(
     await updateIntervalsActivity(intervalsToken, match.id, activityPayload);
   }
 
-  return { workoutId, activityId: match.id, created };
+  // ---- Cadence stamp (isolated, best-effort) ----
+  // Renders the done sets from the Hevy workout and writes them to the
+  // activity's CadenceStrength custom field, so Cadence renders the logged
+  // sets. The stamp is deliberately NOT ownership-gated like
+  // icu_training_load: the field is additive metadata (like the
+  // description this sync already writes to any match), it overwrites no
+  // HR-derived data, and the same time-window false-match risk already
+  // applies to the description write. It rides its own PUT so an athlete
+  // without the field gets a swallowed 422 instead of a failed sync, and
+  // it is idempotent: an identical field value skips the PUT.
+  let cadenceStamped = false;
+  let cadenceSkipped: string | null = null;
+  const wantCadence =
+    opts?.syncCadence ??
+    isCadenceSyncEnabled(await getUserSettings(env.OAUTH_KV, userId));
+  if (wantCadence) {
+    // bodyweight needs the athlete's weight: prefer the profile, fall
+    // back to the matched activity's own icu_weight (the create path has
+    // no match to read from, so the profile is the only source there).
+    const weightKg = profile.weightKg ?? match.icu_weight ?? null;
+    const field = cadenceDoneField(
+      renderCadenceDoneFromWorkout(workout, weightKg),
+    );
+    if (match.CadenceStrength === field) {
+      cadenceSkipped = "already stamped (identical JSON)";
+    } else {
+      try {
+        await updateIntervalsActivity(intervalsToken, match.id, {
+          CadenceStrength: field,
+        });
+        cadenceStamped = true;
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        if (msg.includes("Unknown custom field [CadenceStrength]")) {
+          cadenceSkipped =
+            "athlete has no CadenceStrength field — create it in Intervals (Settings → Custom fields) to enable Cadence rendering";
+          log.info(
+            "hevy/sync",
+            { workoutId },
+            "Cadence stamp skipped: athlete lacks the CadenceStrength field",
+          );
+        } else {
+          // The activity itself is already synced; log and continue
+          // rather than failing the whole sync over the enrichment.
+          log.info(
+            "hevy/sync",
+            { workoutId, activityId: match.id },
+            `Cadence stamp failed: ${msg}`,
+          );
+          cadenceSkipped = `stamp failed: ${msg.slice(0, 200)}`;
+        }
+      }
+    }
+  } else {
+    cadenceSkipped = "Cadence sync off in /settings (or sync_cadence false)";
+  }
+
+  return { workoutId, activityId: match.id, created, cadenceStamped, cadenceSkipped };
 }

@@ -69,9 +69,15 @@ export const SYNCS: readonly SyncDescriptor[] = [
     // workout structure. Live sync requires the user to paste the
     // /settings webhook URL + Authorization header into Hevy.
     contentLabel: "Strength workouts",
+    // The Cadence stamp is a sub-option of this sync (see the /settings
+    // toggle under the Hevy card): same (source, dest), so it can't be
+    // its own registry entry, and it writes a custom field — the field
+    // must exist or the stamp is skipped (never a failed sync).
+    customFields: ["CadenceStrength"],
     notes: [
       "Activity fields written: kg_lifted (total weight × reps), icu_rpe (average of working-set RPE, warmups excluded, rounded), icu_training_load (Foster sRPE × minutes ÷ 10, lands strength on the same fitness/fatigue curve as cycling/running TSS).",
       "icu_training_load is only stamped on activities created by this sync — if a wearable (Garmin / Strava / etc.) already uploaded an HR-bearing activity in the same window, Intervals's HR-derived HRSS is left alone.",
+      "Cadence sub-option (toggle under the Hevy card): also stamps the done sets — rendered from the Hevy workout via the checked Hevy→Cadence map — to the activity's CadenceStrength custom field, so Cadence renders the logged sets. Create the CadenceStrength field in Intervals first.",
     ],
   },
   {
@@ -116,6 +122,17 @@ export function isSyncEnabled(
   dest: ProviderName,
 ): boolean {
   return syncs?.[syncKey(source, dest)] === true;
+}
+
+// Cadence strength stamp: a sub-option of the hevy→intervals sync, not a
+// separate registry entry (the registry keys by (source, dest) and that
+// pair is already taken). Stored as its own UserSettings boolean so it
+// can be toggled independently on /settings. Default off.
+export function isCadenceSyncEnabled(settings:
+  | { cadenceStrengthSync?: boolean }
+  | undefined,
+): boolean {
+  return settings?.cadenceStrengthSync === true;
 }
 
 // Lookup is by (source, dest) since the pair is unique within the registry.
