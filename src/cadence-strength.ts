@@ -804,6 +804,25 @@ export function cadenceDoneField(done: CadenceDone): string {
   return JSON.stringify(done);
 }
 
+// Does the athlete's custom-item list carry the CadenceStrength activity
+// field? The field is Cadence's own marker that the athlete is a Cadence
+// user — Cadence creates it the first time it saves done strength sets.
+// Takes the parsed GET /athlete/{id}/custom-item response (an array);
+// anything else is "no field", never an error. Both the item type and the
+// code must match — a chart or zone set named CadenceStrength is not the
+// field.
+export function hasCadenceStrengthField(items: unknown): boolean {
+  if (!Array.isArray(items)) return false;
+  return items.some((item) => {
+    if (typeof item !== "object" || item === null) return false;
+    const rec = item as Record<string, unknown>;
+    if (rec["type"] !== "ACTIVITY_FIELD") return false;
+    const content = rec["content"];
+    if (typeof content !== "object" || content === null) return false;
+    return (content as Record<string, unknown>)["code"] === "CadenceStrength";
+  });
+}
+
 // Extract the Cadence plan from an event description, if one is present.
 // Cadence reads the LAST cadence-strength comment; so do we.
 export function extractCadencePlan(

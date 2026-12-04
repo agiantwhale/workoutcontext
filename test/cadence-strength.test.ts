@@ -16,6 +16,7 @@ import {
   cadencePlanComment,
   cadenceDoneField,
   extractCadencePlan,
+  hasCadenceStrengthField,
   CadencePlanSchema,
   CadenceDoneSchema,
 } from "../src/cadence-strength.ts";
@@ -227,4 +228,32 @@ test("done field: compact JSON string, parses back", () => {
 test("empty routine / workout throws", () => {
   assert.throws(() => renderCadencePlanFromRoutine({ exercises: [] }), /exercises/);
   assert.throws(() => renderCadenceDoneFromWorkout({ exercises: [] }), /exercises/);
+});
+
+test("hasCadenceStrengthField: matches only the ACTIVITY_FIELD with the code", () => {
+  const field = {
+    id: 1353666,
+    type: "ACTIVITY_FIELD",
+    name: "Strength",
+    content: { code: "CadenceStrength", type: "text", aggregate: "AVERAGE" },
+  };
+  assert.equal(hasCadenceStrengthField([field]), true);
+  // Same code, wrong type (a chart, not the field) — not the field.
+  assert.equal(
+    hasCadenceStrengthField([{ ...field, type: "FITNESS_CHART" }]),
+    false,
+  );
+  // Right type, wrong code.
+  assert.equal(
+    hasCadenceStrengthField([
+      { ...field, content: { code: "Rpe", type: "numeric" } },
+    ]),
+    false,
+  );
+  // Missing / malformed content, empty list, non-array — all "no field".
+  assert.equal(hasCadenceStrengthField([{ ...field, content: null }]), false);
+  assert.equal(hasCadenceStrengthField([{ ...field, content: "x" }]), false);
+  assert.equal(hasCadenceStrengthField([]), false);
+  assert.equal(hasCadenceStrengthField(null), false);
+  assert.equal(hasCadenceStrengthField({ items: [field] }), false);
 });
