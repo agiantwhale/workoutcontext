@@ -404,10 +404,6 @@ export interface HevySyncResult {
 }
 
 export interface HevySyncOptions {
-  // Stamp the CadenceStrength field on the synced activity. When omitted
-  // the user's /settings toggle decides (task 4); an explicit true/false
-  // overrides it for this call (the manual tool's flag).
-  syncCadence?: boolean;
   // Bound structured logger (built from the user id). When omitted the
   // sync builds one from userId, so every line carries the user.
   log?: Logger;
@@ -531,9 +527,9 @@ export async function syncHevyWorkoutToIntervals(
   // it is idempotent: an identical field value skips the PUT.
   let cadenceStamped = false;
   let cadenceSkipped: string | null = null;
-  const wantCadence =
-    opts?.syncCadence ??
-    isCadenceSyncEnabled(await getUserSettings(env.OAUTH_KV, userId));
+  const wantCadence = isCadenceSyncEnabled(
+    await getUserSettings(env.OAUTH_KV, userId),
+  );
   if (wantCadence) {
     // bodyweight needs the athlete's weight: prefer the profile, fall
     // back to the matched activity's own icu_weight (the create path has
@@ -573,7 +569,7 @@ export async function syncHevyWorkoutToIntervals(
       }
     }
   } else {
-    cadenceSkipped = "Cadence sync off in /settings (or sync_cadence false)";
+    cadenceSkipped = "Cadence sync off in /settings";
   }
 
   return { workoutId, activityId: match.id, created, cadenceStamped, cadenceSkipped };

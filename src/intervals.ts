@@ -2184,36 +2184,22 @@ export function registerIntervalsTools(
   // workout that predates the webhook, or to re-sync one after a Hevy
   // edit. Creates a manual WeightTraining activity when no matching
   // activity exists, else enriches the match (description, kg_lifted,
-  // RPE, training load on sync-owned activities). `sync_cadence`
-  // overrides the /settings Cadence toggle for this call; when omitted
-  // the toggle decides. Only the caller's own Hevy workout — a coach
-  // cannot sync a coached athlete's Hevy account.
+  // RPE, training load on sync-owned activities). The Cadence stamp
+  // follows the /settings toggle — there is no per-call override.
+  // Only the caller's own Hevy workout — a coach cannot sync a coached
+  // athlete's Hevy account.
   if (opts?.syncHevyWorkout) {
     const syncHevyWorkout = opts.syncHevyWorkout;
     server.tool(
       "hevy_sync_workout_to_intervals",
-      "Convert a Hevy workout into an Intervals.icu strength activity (manual backfill / re-sync). Creates a manual WeightTraining activity when no matching activity exists, else enriches the match with the workout structure (description), kg_lifted, session RPE and training load (load only on sync-owned activities). Idempotent via external_id hevy-<workoutId>. When Cadence sync is on (the /settings toggle, or sync_cadence: true for this call), also stamps the CadenceStrength custom field with the done sets rendered via the checked Hevy→Cadence map, so Cadence renders the logged sets.",
+      "Convert a Hevy workout into an Intervals.icu strength activity (manual backfill / re-sync). Creates a manual WeightTraining activity when no matching activity exists, else enriches the match with the workout structure (description), kg_lifted, session RPE and training load (load only on sync-owned activities). Idempotent via external_id hevy-<workoutId>. When Cadence sync is on (the /settings toggle), also stamps the CadenceStrength custom field with the done sets rendered via the checked Hevy→Cadence map, so Cadence renders the logged sets.",
       {
         workoutId: z
           .string()
           .min(1)
           .describe("Hevy workout id (UUID, e.g. from hevy_list_workouts or hevy_get_workout)."),
-        sync_cadence: z
-          .boolean()
-          .optional()
-          .describe(
-            "Stamp the CadenceStrength field on the synced activity for this call (true) or skip it (false). When omitted, the user's /settings Cadence toggle decides. The stamp is isolated: an athlete without the CadenceStrength custom field gets the field skipped, not a failed sync.",
-          ),
       },
-      async ({ workoutId, sync_cadence }) =>
-        ok(
-          await syncHevyWorkout(
-            workoutId,
-            sync_cadence === undefined
-              ? undefined
-              : { syncCadence: sync_cadence },
-          ),
-        ),
+      async ({ workoutId }) => ok(await syncHevyWorkout(workoutId)),
     );
   }
 
