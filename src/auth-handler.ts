@@ -2834,7 +2834,7 @@ export function renderProviderSyncRows(
         <input type="hidden" name="enabled" value="${nextValue}" />
         <button type="submit" class="sync-row"${disabled ? " disabled" : ""} aria-label="${escape(`${action} strength workouts sync to Cadence`)}">${escape(`${stateEmoji} Strength workouts → Cadence`)}</button>
         <p class="sync-fields">Custom Intervals.icu fields: <code>CadenceStrength</code></p>
-        <p class="sync-fields">Stamps the done sets — rendered from the Hevy workout via the checked Hevy→Cadence map — onto the synced Intervals activity, so <a href="https://apps.apple.com/app/id6811872692" target="_blank" rel="noopener noreferrer">Cadence</a> renders the logged sets.</p>
+        <p class="sync-fields">Stamps the done sets — rendered from the Hevy workout via the checked Hevy→Cadence map — onto the synced Intervals activity, so <a href="https://apps.apple.com/app/id6811872692" target="_blank" rel="noopener noreferrer">Cadence</a> renders the logged sets. Strength events created while this is on also carry the Cadence plan comment, so Cadence renders the planned workout too.</p>
         ${intervalsDisconnected ? `<p class="sync-hint">Connect Intervals.icu to enable.</p>` : ""}
         ${!intervalsDisconnected && fieldMissing && !enabled ? `<p class="sync-hint">No CadenceStrength field on your Intervals.icu athlete — Cadence creates it the first time you save a strength session in the app. Log one there, then come back to turn this on.</p>` : ""}
         ${!intervalsDisconnected && fieldMissing && enabled ? `<p class="sync-hint">The CadenceStrength field is no longer on your Intervals.icu athlete — stamps are skipped until Cadence recreates it (it does so when you save a strength session).</p>` : ""}
