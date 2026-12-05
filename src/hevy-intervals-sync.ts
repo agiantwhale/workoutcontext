@@ -31,6 +31,11 @@ import {
   cadenceDoneField,
   renderCadenceDoneFromWorkout,
 } from "./cadence-strength.js";
+import {
+  asciiClean,
+  renderDescription,
+  type HevyWorkout,
+} from "./hevy-description.js";
 
 const HEVY_BASE = "https://api.hevyapp.com/v1";
 const INTERVALS_BASE = "https://intervals.icu/api/v1";
@@ -38,27 +43,9 @@ const INTERVALS_BASE = "https://intervals.icu/api/v1";
 // Match tolerance in seconds. Mirrors sync_hevy.py:activity_matches_workout.
 const TIME_TOL_SEC = 120;
 
-// === Text cleaning ==========================================================
-//
-// Intervals.icu's event API round-trips non-ASCII characters as mojibake
-// (latin-1-encoded UTF-8 bytes), which breaks idempotency comparisons on
-// subsequent syncs. We strip workout titles + descriptions to ASCII before
-// writing — same approach as `_ascii_clean` in fitness_mcp.py.
-
-const PUNCT_FOLD: Record<string, string> = {
-  "–": "-", "—": "-",       // en/em dash
-  "‘": "'", "’": "'",       // smart single quotes
-  "“": '"', "”": '"',       // smart double quotes
-  "×": "x", "•": "*", "·": "*",
-};
-
-function asciiClean(s: string | null | undefined): string {
-  if (!s) return "";
-  let out = s;
-  for (const [k, v] of Object.entries(PUNCT_FOLD)) out = out.split(k).join(v);
-  out = out.normalize("NFKD").replace(/\p{M}/gu, "");
-  return out.replace(/[^\x00-\x7F]/g, "-");
-}
+// Text cleaning (asciiClean) and the description renderer live in
+// ./hevy-description.js (pure module, unit-tested) — Intervals notes are
+// plain text, so the renderer emits no markdown.
 
 // Reverses Intervals.icu's occasional habit of returning stored UTF-8 bytes
 // decoded as Latin-1 (e.g. our "💪" stored, returned as "ðŸ'ª"). Matches the
@@ -82,40 +69,8 @@ function repairMojibake(s: string | null | undefined): string {
   }
 }
 
-// === Hevy types =============================================================
-
-interface HevySet {
-  // Hevy's response uses `type` (e.g. "warmup", "normal"); not `set_type`
-  // which was an earlier-API guess and reads as undefined → "normal" for
-  // every set today. Confirmed via /v1/workouts/<id> inspection.
-  type?: string;
-  weight_kg?: number | null;
-  reps?: number | null;
-  duration_seconds?: number | null;
-  distance_meters?: number | null;
-  rpe?: number | null;
-}
-
-interface HevyExercise {
-  title?: string;
-  // Hevy's exercise-template id (hex UUID). The raw API carries it; the
-  // Cadence map is keyed by it, so the stamp path needs it. (The public
-  // API also returns it — earlier versions of this interface omitted it
-  // because the description renderer never used it.)
-  exercise_template_id?: string | null;
-  superset_id?: number | null;
-  notes?: string | null;
-  sets?: HevySet[];
-}
-
-interface HevyWorkout {
-  id: string;
-  title?: string;
-  description?: string;
-  start_time: string; // ISO 8601, typically with Z suffix
-  end_time: string;
-  exercises?: HevyExercise[];
-}
+// Hevy types (HevySet/HevyExercise/HevyWorkout) live in
+// ./hevy-description.js and are imported above.
 
 // === Intervals types (just what we touch) ==================================
 
@@ -205,60 +160,8 @@ function calculateTrainingLoad(
   return Math.round((sessionRpe * (durationSec / 60)) / 10);
 }
 
-// Python's `:g` format: drop trailing zeros, no unnecessary decimals.
-function formatNumber(n: number): string {
-  return Number.isInteger(n) ? String(n) : String(parseFloat(n.toFixed(6)));
-}
-
-// Renders one set as a bullet line. Weight is rendered whenever present,
-// even without reps — previously it was only rendered inside the reps
-// branch, which dropped the weight for weighted distance sets (e.g. a
-// 20m walking Lunge with dumbbells).
-function formatSet(s: HevySet): string {
-  const parts: string[] = [];
-  const setType = (s.type ?? "normal").toLowerCase();
-  if (setType !== "normal") parts.push(setType.toUpperCase());
-  if (s.reps != null) {
-    if (s.weight_kg) parts.push(`${formatNumber(s.weight_kg)}kg x ${s.reps}`);
-    else parts.push(`${s.reps} reps`);
-  } else if (s.weight_kg) {
-    parts.push(`${formatNumber(s.weight_kg)}kg`);
-  }
-  if (s.duration_seconds) parts.push(`${s.duration_seconds}s`);
-  if (s.distance_meters) parts.push(`${formatNumber(s.distance_meters)}m`);
-  if (s.rpe) parts.push(`RPE ${formatNumber(s.rpe)}`);
-  return parts.length ? "  - " + parts.join(", ") : "  - (empty set)";
-}
-
-function renderDescription(workout: HevyWorkout): string {
-  // Header: link back to the Hevy workout (UUID URLs resolve in Hevy's web
-  // app). Markdown link form — Intervals renders the ### / - markup we
-  // already write, so the link surface should follow the same convention.
-  const hevyUrl = `https://hevy.com/workout/${workout.id}`;
-  const lines: string[] = [`[Hevy source](${hevyUrl})`, ""];
-
-  for (const ex of workout.exercises ?? []) {
-    const title = asciiClean(ex.title ?? "Exercise");
-    let header = `### ${title}`;
-    if (ex.superset_id != null) header += `  (superset ${ex.superset_id})`;
-    lines.push(header);
-    if (ex.notes) lines.push(asciiClean(ex.notes));
-    // Set values are numeric — ASCII-safe by construction, no clean needed.
-    for (const s of ex.sets ?? []) lines.push(formatSet(s));
-    lines.push("");
-  }
-  if (workout.description) {
-    lines.push(asciiClean(workout.description));
-    lines.push("");
-  }
-  // Footer carries an intentional 💪 — the idempotency comparison applies
-  // repairMojibake to the read-back description so a Latin-1 round-trip
-  // by Intervals doesn't force a spurious re-PUT every sync.
-  lines.push(
-    "*Synced using **[WorkoutContext.fit](https://workoutcontext.fit)** 💪*",
-  );
-  return lines.join("\n").trim();
-}
+// Description rendering (formatSet/renderDescription) lives in
+// ./hevy-description.js (pure module, unit-tested).
 
 function activityExternalId(workoutId: string): string {
   return `hevy-${workoutId}`;
@@ -428,26 +331,38 @@ interface IntervalsAthlete {
   // across profile/activity payloads).
   icu_weight?: number | null;
   weight?: number | null;
+  // Unit preference (AthleteUpdateDTO): `measurement_preference` is the
+  // overall setting ("feet" = imperial, verified live on the dummy and
+  // Jae's own profile Dec 5, 2026); `weight_pref_lb` is the
+  // weight-specific flag. Either one indicating imperial wins; both
+  // absent defaults to metric (the previous always-kg behavior).
+  measurement_preference?: string | null;
+  weight_pref_lb?: boolean | null;
 }
 
-// One profile fetch serves two needs: the TZ for start_date_local and the
-// weight for the Cadence done JSON's `bodyweight`. Failures are soft —
-// the sync proceeds with UTC times and no bodyweight rather than failing
-// a lift over a profile read.
+// One profile fetch serves three needs: the TZ for start_date_local, the
+// weight for the Cadence done JSON's `bodyweight`, and the imperial/metric
+// preference for the description's weights. Failures are soft — the sync
+// proceeds with UTC times, no bodyweight, and metric weights rather than
+// failing a lift over a profile read.
 async function getIntervalsAthleteProfile(
   token: string,
   log: Logger,
-): Promise<{ timezone: string | null; weightKg: number | null }> {
+): Promise<{ timezone: string | null; weightKg: number | null; imperial: boolean }> {
   try {
     const data = (await intervalsFetch(token, `/athlete/0`)) as IntervalsAthlete | null;
     return {
       timezone: data?.timezone ?? null,
       weightKg: data?.icu_weight ?? data?.weight ?? null,
+      imperial:
+        data?.weight_pref_lb === true ||
+        (typeof data?.measurement_preference === "string" &&
+          data.measurement_preference.toLowerCase() === "feet"),
     };
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     log.info("hevy/sync", { step: "profile" }, `could not fetch athlete profile: ${msg}`);
-    return { timezone: null, weightKg: null };
+    return { timezone: null, weightKg: null, imperial: false };
   }
 }
 
@@ -529,7 +444,7 @@ export async function syncHevyWorkoutToIntervals(
   const kgLifted = calculateKgLifted(workout);
   const sessionRpe = calculateSessionRpe(workout);
   const trainingLoad = calculateTrainingLoad(sessionRpe, durationSec);
-  const description = renderDescription(workout);
+  const description = renderDescription(workout, profile.imperial);
 
   // Widen the candidate list to ±1 day around the workout's UTC date:
   // Intervals's oldest/newest params filter by the athlete's LOCAL-calendar
