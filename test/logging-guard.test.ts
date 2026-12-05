@@ -4,10 +4,10 @@
 //
 // Bare console.log is allowed only in logging.ts itself (the choke point)
 // and in the grandfathered files below, whose sites predate the logger
-// and don't have a user id in scope (Hevy/Withings webhook handlers and
-// one sync helper). The per-file counts are frozen: adding a console.log
-// anywhere — including inside a grandfathered file — fails this test,
-// and the fix is to use createLogger, not to bump the count.
+// and don't have a user id in scope (Hevy/Withings webhook handlers).
+// The per-file counts are frozen: adding a console.log anywhere —
+// including inside a grandfathered file — fails this test, and the fix is
+// to use createLogger, not to bump the count.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
@@ -22,7 +22,6 @@ const ALLOWED: Record<string, number> = {
   "logging.ts": 1,
   "auth-handler.ts": 8,
   "hevy-webhook.ts": 2,
-  "hevy-intervals-sync.ts": 1,
 };
 
 test("no bare console.log outside the logger and grandfathered sites", () => {

@@ -196,6 +196,19 @@ export interface UserSettings {
   // missing keys read as false, so existing users opt in explicitly.
   syncs?: Record<string, boolean>;
 
+  // Cadence strength sync: when true, the Hevy → Intervals sync also
+  // stamps the CadenceStrength custom field (done sets, rendered from
+  // the Hevy workout via the checked Hevy→Cadence map) onto the synced
+  // activity, so Cadence renders the logged sets. Default off: missing
+  // keys read as false — only athletes who use Cadence (and have created
+  // the CadenceStrength custom field in Intervals) should turn it on.
+  // The stamp is isolated: an athlete without the field gets a swallowed
+  // 422 and the sync still succeeds. Toggled on /settings (a dedicated
+  // row under the Hevy card — it is a sub-option of the hevy.intervals
+  // sync, not a separate (source, dest) registry entry, because the
+  // registry keys by pair and hevy→intervals is already taken).
+  cadenceStrengthSync?: boolean;
+
   // Opaque per-user secret pasted into Hevy's webhook settings page as
   // the Authorization header value. Hevy POSTs to /webhooks/hevy with
   // this header; the worker reverse-resolves it to a userId. Generated

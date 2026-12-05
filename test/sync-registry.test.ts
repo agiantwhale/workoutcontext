@@ -5,6 +5,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   DEFAULT_SYNCS,
+  isCadenceSyncEnabled,
   isSyncEnabled,
   lookupSync,
   syncsForDest,
@@ -50,4 +51,16 @@ test("isSyncEnabled: missing dict or key reads as off", () => {
 test("unknown pairs are not registered", () => {
   assert.equal(lookupSync("strava", "intervals"), undefined);
   assert.equal(lookupSync("intervals", "hevy"), undefined);
+});
+
+// Cadence stamp (task 4): a sub-option of the hevy→intervals sync, not a
+// registry entry — the registry keys by (source, dest) and that pair is
+// already taken — so the toggle lives on UserSettings and reads off by
+// default. The hevy→intervals entry discloses the CadenceStrength field
+// the stamp writes.
+test("cadence sync is off by default and is not a registry entry", () => {
+  assert.equal(isCadenceSyncEnabled(undefined), false);
+  assert.equal(isCadenceSyncEnabled({}), false);
+  assert.equal(isCadenceSyncEnabled({ cadenceStrengthSync: true }), true);
+  assert.equal(lookupSync("hevy", "intervals")?.customFields?.includes("CadenceStrength"), true);
 });

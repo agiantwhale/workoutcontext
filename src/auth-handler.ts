@@ -60,6 +60,7 @@ import { syncWithingsMeasurementsToIntervals } from "./withings-sync.js";
 import { syncWithingsMeasurementsToHevy } from "./withings-hevy-sync.js";
 import { fetchWithingsReadingsByDate, type ReadingsByDate, type SyncResult } from "./withings-readings.js";
 import { syncHevyWorkoutToIntervals } from "./hevy-intervals-sync.js";
+import { hasCadenceStrengthField } from "./cadence-strength.js";
 import { subscribeHevyWebhook, unsubscribeHevyWebhook } from "./hevy-webhook.js";
 import {
   DEFAULT_SYNCS,
@@ -208,6 +209,9 @@ export const AuthHandler = {
     }
     if (url.pathname === "/settings/sync-toggle" && request.method === "POST") {
       return handleSettingsSyncToggle(request, env);
+    }
+    if (url.pathname === "/settings/cadence-sync-toggle" && request.method === "POST") {
+      return handleSettingsCadenceSyncToggle(request, env);
     }
     if (url.pathname === "/settings/hevy/rotate-webhook-token" && request.method === "POST") {
       return handleHevyRotateWebhookToken(request, env);
@@ -1218,7 +1222,9 @@ async function handleHevyWebhook(request: Request, env: Env): Promise<Response> 
   }
 
   try {
-    const result = await syncHevyWorkoutToIntervals(env, userId, workoutId);
+    const result = await syncHevyWorkoutToIntervals(env, userId, workoutId, {
+      log: createLogger(userId),
+    });
     console.log(
       `[hevy/webhook] userId=${userId} synced workoutId=${workoutId}:`,
       JSON.stringify(result),
@@ -1667,6 +1673,20 @@ async function handleSettingsDisconnect(
     }
   }
 
+  // The Cadence stamp is a sub-option of the hevy→intervals sync: it
+  // writes into Intervals from Hevy, so disconnecting either side clears
+  // it — same "must re-opt-in after reconnect" semantics as the
+  // registry syncs above.
+  if (provider === "intervals" || provider === "hevy") {
+    const current = await getUserSettings(env.OAUTH_KV, session.userId);
+    if (current.cadenceStrengthSync) {
+      await setUserSettings(env.OAUTH_KV, session.userId, {
+        ...current,
+        cadenceStrengthSync: false,
+      });
+    }
+  }
+
   // Note: we leave the identity index entry in place so re-adding the same
   // provider account later links back to this user. Only the cred is removed.
   await deleteCred(env.OAUTH_KV, session.userId, provider);
@@ -1740,6 +1760,120 @@ async function handleSettingsSyncToggle(
   await setUserSettings(env.OAUTH_KV, session.userId, {
     ...current,
     syncs: { ...(current.syncs ?? {}), [syncKey(source, dest)]: enabled },
+  });
+  return Response.redirect(new URL("/settings", request.url).toString(), 302);
+}
+
+// Does this athlete have the CadenceStrength custom field? The field is
+// Cadence's own marker that the athlete is a Cadence user — Cadence
+// creates it the first time it saves done strength sets — so the Cadence
+// toggle is only offered when it exists. Returns null when the check
+// couldn't run (no Intervals cred, or the list call failed): callers fail
+// open on render (don't hide the row on a blip) and fail closed on enable
+// (don't flip the flag without proof). "0" is the Intervals self athlete.
+async function athleteHasCadenceStrengthField(
+  env: Env,
+  userId: string,
+): Promise<boolean | null> {
+  const cred = await getCred(env.OAUTH_KV, userId, "intervals");
+  if (!cred) return null;
+  try {
+    const getAccessToken = makeAccessTokenGetter(
+      INTERVALS_OAUTH,
+      env.INTERVALS_CLIENT_ID,
+      env.INTERVALS_CLIENT_SECRET,
+      async () => {
+        const c = await getCred(env.OAUTH_KV, userId, "intervals");
+        return c?.tokens ?? null;
+      },
+      async (tokens) => {
+        const c = await getCred(env.OAUTH_KV, userId, "intervals");
+        if (!c) return;
+        await setCred(env.OAUTH_KV, userId, "intervals", { ...c, tokens });
+      },
+      { pending: null },
+    );
+    const intervalsFetch = createIntervalsFetch(getAccessToken);
+    const items = await intervalsFetch(`/athlete/0/custom-item`);
+    return hasCadenceStrengthField(items);
+  } catch (error) {
+    createLogger(userId).info(
+      "settings/cadence-field-check",
+      { userId },
+      `custom-item list failed: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    return null;
+  }
+}
+
+// Toggles the Cadence strength stamp (UserSettings.cadenceStrengthSync).
+// Same guards as handleSettingsSyncToggle, adapted: the stamp is a
+// sub-option of the hevy→intervals sync, so Hevy must be connected to
+// change it, and enabling additionally requires Intervals connected
+// (the field is written there) AND the CadenceStrength custom field on
+// the athlete — the field is Cadence's own marker that the athlete is a
+// Cadence user, so an athlete without it probably isn't one and the
+// option stays off. Disabling is always allowed. The render side
+// disables the button on the same condition; this check is the
+// enforcement for forged or raced POSTs.
+async function handleSettingsCadenceSyncToggle(
+  request: Request,
+  env: Env,
+): Promise<Response> {
+  const session = await readSession(env.OAUTH_KV, request);
+  if (!session) return Response.redirect(new URL("/login", request.url).toString(), 302);
+  if (!isFormPost(request)) return new Response("Expected form POST", { status: 415 });
+
+  const form = await request.formData();
+  const enabled = form.get("enabled") === "1";
+
+  const active = new Set(activeProviders(env).map((p) => p.name));
+  if (!active.has("hevy") || !active.has("intervals")) {
+    return new Response("Cadence sync target not enabled in this environment", { status: 400 });
+  }
+
+  const hevyCred = await getCred(env.OAUTH_KV, session.userId, "hevy");
+  if (!hevyCred) {
+    return renderSettingsPage(
+      env,
+      session,
+      "hevy",
+      "Connect Hevy before changing its sync settings.",
+    );
+  }
+  if (enabled) {
+    const intervalsCred = await getCred(env.OAUTH_KV, session.userId, "intervals");
+    if (!intervalsCred) {
+      return renderSettingsPage(
+        env,
+        session,
+        "hevy",
+        "Connect Intervals.icu first — Cadence sync writes there.",
+      );
+    }
+    const hasField = await athleteHasCadenceStrengthField(env, session.userId);
+    if (hasField === false) {
+      return renderSettingsPage(
+        env,
+        session,
+        "hevy",
+        "No CadenceStrength field on your Intervals.icu athlete yet — Cadence creates it the first time you save a strength session in the app.",
+      );
+    }
+    if (hasField === null) {
+      return renderSettingsPage(
+        env,
+        session,
+        "hevy",
+        "Couldn't check your Intervals.icu athlete for the CadenceStrength field just now — try again.",
+      );
+    }
+  }
+
+  const current = await getUserSettings(env.OAUTH_KV, session.userId);
+  await setUserSettings(env.OAUTH_KV, session.userId, {
+    ...current,
+    cadenceStrengthSync: enabled,
   });
   return Response.redirect(new URL("/settings", request.url).toString(), 302);
 }
@@ -2624,11 +2758,13 @@ function renderNoteText(text: string): string {
   return escape(text).replace(/`([^`]+)`/g, (_m, code) => `<code>${code}</code>`);
 }
 
-function renderProviderSyncRows(
+export function renderProviderSyncRows(
   env: Env,
   source: ProviderName,
   syncs: Record<string, boolean>,
   destConnected: Record<string, boolean>,
+  cadenceStrengthSync?: boolean,
+  cadenceFieldExists?: boolean | null,
 ): string {
   const active = new Set(activeProviders(env).map((p) => p.name));
   const rows = syncsForSource(source).filter((s) => active.has(s.dest));
@@ -2673,10 +2809,43 @@ function renderProviderSyncRows(
       </form>`;
   }).join("\n");
 
+  // Cadence stamp row (Hevy card only): a sub-option of the
+  // hevy→intervals sync, not a registry entry — the registry keys by
+  // (source, dest) and that pair is already taken. Same row shape as the
+  // registry rows, posting to its own endpoint. Only renders when
+  // Intervals is active in this env. The button disables when Intervals
+  // isn't connected (mirroring the registry rows), and when the athlete
+  // has no CadenceStrength field and the option isn't already on — the
+  // field is Cadence's marker that the athlete is a Cadence user, so an
+  // athlete without it probably isn't one. An already-on toggle stays
+  // interactive so it can always be turned off; a null
+  // cadenceFieldExists (check failed) fails open — the POST enforces.
+  let cadenceRow = "";
+  if (source === "hevy" && active.has("intervals")) {
+    const enabled = cadenceStrengthSync === true;
+    const intervalsDisconnected = !destConnected["intervals"];
+    const fieldMissing = cadenceFieldExists === false;
+    const disabled = intervalsDisconnected || (!enabled && fieldMissing);
+    const stateEmoji = enabled ? "🟢" : "⚪";
+    const action = enabled ? "Turn off" : "Turn on";
+    const nextValue = enabled ? "" : "1";
+    cadenceRow = `
+      <form method="POST" action="/settings/cadence-sync-toggle" class="sync-toggle-row">
+        <input type="hidden" name="enabled" value="${nextValue}" />
+        <button type="submit" class="sync-row"${disabled ? " disabled" : ""} aria-label="${escape(`${action} strength workouts sync to Cadence`)}">${escape(`${stateEmoji} Strength workouts → Cadence`)}</button>
+        <p class="sync-fields">Custom Intervals.icu fields: <code>CadenceStrength</code></p>
+        <p class="sync-fields">Stamps the done sets — rendered from the Hevy workout via the checked Hevy→Cadence map — onto the synced Intervals activity, so <a href="https://apps.apple.com/app/id6811872692" target="_blank" rel="noopener noreferrer">Cadence</a> renders the logged sets. Strength events created while this is on also carry the Cadence plan comment, so Cadence renders the planned workout too.</p>
+        ${intervalsDisconnected ? `<p class="sync-hint">Connect Intervals.icu to enable.</p>` : ""}
+        ${!intervalsDisconnected && fieldMissing && !enabled ? `<p class="sync-hint">No CadenceStrength field on your Intervals.icu athlete — Cadence creates it the first time you save a strength session in the app. Log one there, then come back to turn this on.</p>` : ""}
+        ${!intervalsDisconnected && fieldMissing && enabled ? `<p class="sync-hint">The CadenceStrength field is no longer on your Intervals.icu athlete — stamps are skipped until Cadence recreates it (it does so when you save a strength session).</p>` : ""}
+      </form>`;
+  }
+
   return `
     <div class="sync-block">
       <p class="sync-block-label">${blockLabel}</p>
       ${rowsHtml}
+      ${cadenceRow}
     </div>`;
 }
 
@@ -2755,6 +2924,18 @@ async function renderSettingsPage(
     ? await getOrCreateHevyWebhookToken(env.OAUTH_KV, session.userId)
     : null;
   const hevyWebhookUrl = `${env.PUBLIC_URL.replace(/\/+$/, "")}/webhooks/hevy`;
+
+  // The Cadence row is gated on the athlete having the CadenceStrength
+  // field (Cadence's marker of a Cadence user). One live check per
+  // settings load, only when Hevy and Intervals are both connected;
+  // null (check failed) fails open — the button stays interactive and
+  // the POST enforces.
+  const intervalsConnected = credsAndValidation.some(
+    (c) => c.ui.name === "intervals" && c.existing && c.validated,
+  );
+  const cadenceFieldExists = hevyConnected && intervalsConnected
+    ? await athleteHasCadenceStrengthField(env, session.userId)
+    : null;
 
   // Fetch every OAuth grant this user has issued — each one represents an MCP
   // client (Claude, Claude Code, etc.) that's been authorized to call tools on
@@ -2848,6 +3029,8 @@ async function renderSettingsPage(
           ui.name,
           userSettings.syncs ?? {},
           destConnected,
+          userSettings.cadenceStrengthSync,
+          cadenceFieldExists,
         );
         const webhookBlock =
           ui.name === "hevy" && hevyWebhookToken

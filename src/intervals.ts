@@ -92,6 +92,17 @@ import {
   renderHevyRoutineDescription,
   verifyHevyRoutineEvent,
 } from "./hevy-routine-prescription.js";
+import {
+  CadencePlanSchema,
+  cadencePlanComment,
+  renderCadencePlanFromRoutine,
+  type CadencePlan,
+  type CadenceRoutineInput,
+} from "./cadence-strength.js";
+import type {
+  HevySyncOptions,
+  HevySyncResult,
+} from "./hevy-intervals-sync.js";
 import type { OAuthProviderConfig } from "./oauth.js";
 
 const INTERVALS_BASE = "https://intervals.icu/api/v1";
@@ -583,7 +594,22 @@ export function registerIntervalsTools(
   // the session user id. Handler-internal log lines go through it so
   // they carry the WorkoutContext user id; when absent the line is
   // still emitted with the unmapped placeholder rather than dropped.
-  opts?: { log?: Logger },
+  // syncHevyWorkout — the shared Hevy → Intervals sync (same function
+  // the Hevy webhook calls). Built in index.ts where env + userId live;
+  // when present, the manual sync tool below is registered.
+  // getCadenceEnabled — reads the caller's Cadence sync setting
+  // (UserSettings.cadenceStrengthSync) in index.ts, where env + userId
+  // live. intervals_create_event uses it to decide whether a Hevy
+  // routine create also carries the Cadence plan comment; an explicit
+  // `cadence_strength` is written regardless of the setting.
+  opts?: {
+    log?: Logger;
+    getCadenceEnabled?: () => Promise<boolean>;
+    syncHevyWorkout?: (
+      workoutId: string,
+      opts?: HevySyncOptions,
+    ) => Promise<HevySyncResult>;
+  },
 ) {
   // "0" is the current-athlete placeholder ("the athlete the token belongs to").
   // server-side resolution handles per-user routing. Prefer the real id:
@@ -1783,15 +1809,67 @@ export function registerIntervalsTools(
       ),
   };
 
+  // Cadence strength params. `cadence_strength` is the Cadence plan JSON
+  // (same shape Cadence reads from a `<!-- cadence-strength: -->`
+  // comment). There is no flag: the comment is written whenever a plan
+  // is available — from `cadence_strength` when given, else derived
+  // from `hevy_routine_id` when the user's Cadence sync setting is on
+  // (Settings → Strength workouts → Cadence). The setting is the switch:
+  // a Cadence user gets the comment on every strength event; anyone
+  // else gets it only by passing `cadence_strength` explicitly.
+  const CadenceParamsShape = {
+    cadence_strength: z
+      .union([z.record(z.string(), z.any()), z.string()])
+      .optional()
+      .describe(
+        "Cadence strength plan as JSON ({cadence: 'strength', v: 1, exercises: [{exercise: {id, name}, measure, per_side?, implements?, sets: [{type?, reps?, seconds?, meters?, kg?}]}]}). Written as an HTML comment (`<!-- cadence-strength: {...} -->`) in the event description when passed, so Cadence renders the planned strength workout. Prefer deriving it: with `hevy_routine_id` the server renders the plan from the routine via the checked Hevy→Cadence map whenever your Cadence sync setting is on, so pass this only when you already have the plan JSON (e.g. from `intervals_get_workout_json_schema`-style authoring or a previous event's comment).",
+      ),
+  };
+
+  // Resolve the Cadence comment for a create_event call. Returns null
+  // when nothing should be written. An explicit `cadence_strength`
+  // always wins (it is a direct request — validated, then written,
+  // regardless of the setting). Otherwise the plan is derived from the
+  // Hevy routine prescription, but only when the user's Cadence sync
+  // setting is on; setting on with nothing to derive from skips
+  // silently — the setting is a default, not a per-call demand, so it
+  // must never fail an event create.
+  async function resolveCadenceComment(opts: {
+    cadenceStrengthRaw?: unknown;
+    getCadenceEnabled?: () => Promise<boolean>;
+    prescription?: CadenceRoutineInput | null;
+  }): Promise<{ comment: string; plan: CadencePlan } | null> {
+    if (opts.cadenceStrengthRaw !== undefined) {
+      const coerced = coerceWorkoutParam(opts.cadenceStrengthRaw, "cadence_strength");
+      const parsed = CadencePlanSchema.safeParse(coerced);
+      if (!parsed.success) {
+        throw workoutError(
+          "WORKOUT_VALIDATION",
+          `cadence_strength failed validation (${parsed.error.issues.length} issue${parsed.error.issues.length === 1 ? "" : "s"}).`,
+          { issues: parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`) },
+          "Pass a Cadence plan ({cadence: 'strength', v: 1, exercises: [{exercise: {id, name}, measure, sets: [...]}]}) — or drop cadence_strength and pass hevy_routine_id to derive it.",
+        );
+      }
+      return { comment: cadencePlanComment(parsed.data), plan: parsed.data };
+    }
+    if (!opts.prescription) return null;
+    const enabled = (await opts.getCadenceEnabled?.()) ?? false;
+    if (!enabled) return null;
+    const plan = renderCadencePlanFromRoutine(opts.prescription);
+    return { comment: cadencePlanComment(plan), plan };
+  }
+
   server.tool(
     "intervals_create_event",
     "Create a calendar event (planned workout, race, note). For a planned workout with structure, pass it as structured JSON via `workout` (+ optional `caption`); the server renders DSL, stores the JSON in an HTML comment, and verifies the result. Raw DSL in `description` still works. " +
       "For strength, pass `hevy_routine_id` to schedule a Hevy routine directly (the server fetches it, renders the prescription table, and stores the prescription JSON in an HTML comment; `type` defaults to WeightTraining). " +
+      "For strength events, the Cadence plan is stored as an HTML comment automatically when your Cadence sync setting is on (Settings → Strength workouts → Cadence): with `hevy_routine_id` the plan is derived from the routine; pass `cadence_strength` explicitly when you already have the plan JSON. " +
       "Categories: WORKOUT, RACE_A, RACE_B, RACE_C, NOTE, PLAN, HOLIDAY, SICK, INJURED, SET_EFTP, FITNESS_DAYS, SEASON_START, TARGET, SET_FITNESS. NOTEs have no `type`, and their descriptions render Markdown.",
     {
       ...EventInputShape,
       ...WorkoutParamsShape,
       ...HevyRoutineParamsShape,
+      ...CadenceParamsShape,
       athlete_id: athleteIdField,
     },
     async (input) => {
@@ -1799,6 +1877,7 @@ export function registerIntervalsTools(
         workout: workoutRaw,
         caption,
         hevy_routine_id: hevyRoutineIdRaw,
+        cadence_strength: cadenceStrengthRaw,
         athlete_id,
         ...rest
       } = input;
@@ -1873,12 +1952,17 @@ export function registerIntervalsTools(
           weightUnit,
           caption,
         );
+        const cadence = await resolveCadenceComment({
+          cadenceStrengthRaw,
+          getCadenceEnabled: opts?.getCadenceEnabled,
+          prescription,
+        });
         // Planned load and duration stay caller-provided (passed through
         // in `rest`); the routine does not derive them.
         const payload: Record<string, unknown> = {
           ...rest,
           type: rest.type ?? "WeightTraining",
-          description,
+          description: cadence ? `${description}\n\n${cadence.comment}` : description,
           external_id: rest.external_id ?? `hevy-${routineId}`,
         };
         const created = (await intervalsFetchWorkout(
@@ -1906,12 +1990,29 @@ export function registerIntervalsTools(
           stored,
           eventId as string | number,
         );
-        return ok({ ...fetched, hevy_routine: stored, verified });
+        return ok({
+          ...fetched,
+          hevy_routine: stored,
+          verified,
+          ...(cadence ? { cadence_strength: cadence.plan } : {}),
+        });
       }
       if (workoutRaw === undefined && caption === undefined) {
+        const cadence = await resolveCadenceComment({
+          cadenceStrengthRaw,
+          getCadenceEnabled: opts?.getCadenceEnabled,
+          prescription: null,
+        });
         const data = await intervalsFetch(`/athlete/${target}/events`, {
           method: "POST",
-          body: JSON.stringify(rest),
+          body: JSON.stringify(
+            cadence
+              ? {
+                  ...rest,
+                  description: `${rest.description ?? ""}${rest.description ? "\n\n" : ""}${cadence.comment}`,
+                }
+              : rest,
+          ),
         });
         // Usage logging (no behavior change): count legacy-path creates
         // so we can see how many clients still use the old tool
@@ -2004,10 +2105,18 @@ export function registerIntervalsTools(
         normalized,
         captionToUse,
       );
+      const cadence = await resolveCadenceComment({
+        cadenceStrengthRaw,
+        getCadenceEnabled: opts?.getCadenceEnabled,
+        prescription: null,
+      });
+      const descriptionToSend = cadence
+        ? `${description}\n\n${cadence.comment}`
+        : description;
       const payload: Record<string, unknown> = {
         ...rest,
         type: rest.type ?? parsed.sport,
-        description,
+        description: descriptionToSend,
         external_id:
           rest.external_id ?? stableExternalId(stored, rest.start_date_local),
       };
@@ -2049,7 +2158,7 @@ export function registerIntervalsTools(
           ),
         workout: stored,
         eventId: eventId as string | number,
-        description,
+        description: descriptionToSend,
         onRefetch: ({ error }) =>
           log.info(
             "verify/refetch",
@@ -2061,9 +2170,38 @@ export function registerIntervalsTools(
       if (plannedLoad !== undefined) {
         finalEvent = await applyPlannedLoad(fetched, plannedLoad, target);
       }
-      return ok({ ...finalEvent, workout: stored, verified });
+      return ok({
+        ...finalEvent,
+        workout: stored,
+        verified,
+        ...(cadence ? { cadence_strength: cadence.plan } : {}),
+      });
     },
   );
+
+  // Manual Hevy → Intervals sync (same shared function the Hevy webhook
+  // calls — see src/hevy-intervals-sync.ts). Use it to backfill a Hevy
+  // workout that predates the webhook, or to re-sync one after a Hevy
+  // edit. Creates a manual WeightTraining activity when no matching
+  // activity exists, else enriches the match (description, kg_lifted,
+  // RPE, training load on sync-owned activities). The Cadence stamp
+  // follows the /settings toggle — there is no per-call override.
+  // Only the caller's own Hevy workout — a coach cannot sync a coached
+  // athlete's Hevy account.
+  if (opts?.syncHevyWorkout) {
+    const syncHevyWorkout = opts.syncHevyWorkout;
+    server.tool(
+      "hevy_sync_workout_to_intervals",
+      "Convert a Hevy workout into an Intervals.icu strength activity (manual backfill / re-sync). Creates a manual WeightTraining activity when no matching activity exists, else enriches the match with the workout structure (description), kg_lifted, session RPE and training load (load only on sync-owned activities). Idempotent via external_id hevy-<workoutId>. When Cadence sync is on (the /settings toggle), also stamps the CadenceStrength custom field with the done sets rendered via the checked Hevy→Cadence map, so Cadence renders the logged sets.",
+      {
+        workoutId: z
+          .string()
+          .min(1)
+          .describe("Hevy workout id (UUID, e.g. from hevy_list_workouts or hevy_get_workout)."),
+      },
+      async ({ workoutId }) => ok(await syncHevyWorkout(workoutId)),
+    );
+  }
 
   server.tool(
     "intervals_update_event",

@@ -4,12 +4,14 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { AuthHandler } from "./auth-handler.js";
 import { registerIntervalsTools, registerWorkoutJsonSchemaTool, INTERVALS_OAUTH, mapCoachCallError } from "./intervals.js";
 import { registerHevyTools } from "./hevy.js";
+import { syncHevyWorkoutToIntervals } from "./hevy-intervals-sync.js";
 import { registerStravaTools, STRAVA_OAUTH } from "./strava.js";
 import { registerOuraTools, OURA_OAUTH } from "./oura.js";
 import { registerWithingsTools, WITHINGS_OAUTH } from "./withings.js";
-import { createOnboardToken, getCred, setCred, type ProviderName } from "./storage.js";
+import { createOnboardToken, getCred, getUserSettings, setCred, type ProviderName } from "./storage.js";
 import { makeAccessTokenGetter, type OAuthProviderConfig } from "./oauth.js";
 import { isProviderEnabled, PROVIDER_UIS } from "./auth-handler.js";
+import { isCadenceSyncEnabled } from "./sync-registry.js";
 import { connectShimDescription, connectShimSteps } from "./connect-shim-text.js";
 import { registerDebugTraceTool } from "./debug-trace.js";
 import { createLogger, toolCallErrorNote } from "./logging.js";
@@ -266,7 +268,23 @@ export class WorkoutContextMCP extends McpAgent<Env, unknown, Props> {
           // intervals_create_event (issue #169); throws a clear error if
           // Hevy is not connected.
           this.makeApiKeyGetter("hevy", "Hevy"),
-          { log },
+          {
+            log,
+            // Cadence setting for intervals_create_event: with it on, a
+            // Hevy-routine create also carries the Cadence plan comment
+            // (same switch as the activity stamp).
+            getCadenceEnabled: async () =>
+              isCadenceSyncEnabled(
+                await getUserSettings(this.env.OAUTH_KV, userId),
+              ),
+            // Manual Hevy → Intervals sync tool: the same shared function
+            // the Hevy webhook calls (src/hevy-intervals-sync.ts).
+            syncHevyWorkout: (workoutId, syncOpts) =>
+              syncHevyWorkoutToIntervals(this.env, userId, workoutId, {
+                ...syncOpts,
+                log,
+              }),
+          },
         );
       },
     );
