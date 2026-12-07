@@ -103,6 +103,7 @@ import type {
   HevySyncOptions,
   HevySyncResult,
 } from "./hevy-intervals-sync.js";
+import { normalizeIntervalsDateTime } from "./intervals-datetime.js";
 import type { OAuthProviderConfig } from "./oauth.js";
 
 const INTERVALS_BASE = "https://intervals.icu/api/v1";
@@ -162,8 +163,16 @@ export const INTERVALS_OAUTH: OAuthProviderConfig = {
 };
 
 const DateRange = {
-  oldest: z.string().describe("YYYY-MM-DD start date (inclusive)"),
-  newest: z.string().describe("YYYY-MM-DD end date (inclusive)"),
+  oldest: z
+    .string()
+    .describe(
+      "YYYY-MM-DD start date (inclusive), or a naive local datetime (YYYY-MM-DDTHH:MM:SS). An offset or Z suffix is stripped to local wall time — prefer the offset form over Z.",
+    ),
+  newest: z
+    .string()
+    .describe(
+      "YYYY-MM-DD end date (inclusive), or a naive local datetime (YYYY-MM-DDTHH:MM:SS). An offset or Z suffix is stripped to local wall time — prefer the offset form over Z.",
+    ),
 };
 
 // Activity-interval write bodies (issue #163): `type` is writable as
@@ -741,7 +750,11 @@ export function registerIntervalsTools(
     { ...DateRange, athlete_id: athleteIdField },
     async ({ oldest, newest, athlete_id }) => {
       const target = coachTarget(athlete_id, "intervals_list_activities");
-      const data = await intervalsFetch(`/athlete/${target}/activities?oldest=${oldest}&newest=${newest}`,
+      const qs = new URLSearchParams({
+        oldest: normalizeIntervalsDateTime(oldest),
+        newest: normalizeIntervalsDateTime(newest),
+      });
+      const data = await intervalsFetch(`/athlete/${target}/activities?${qs}`,
       );
       return ok(data);
     },
@@ -1532,7 +1545,11 @@ export function registerIntervalsTools(
     { ...DateRange, athlete_id: athleteIdField },
     async ({ oldest, newest, athlete_id }) => {
       const target = coachTarget(athlete_id, "intervals_get_wellness");
-      const data = await intervalsFetch(`/athlete/${target}/wellness?oldest=${oldest}&newest=${newest}`,
+      const qs = new URLSearchParams({
+        oldest: normalizeIntervalsDateTime(oldest),
+        newest: normalizeIntervalsDateTime(newest),
+      });
+      const data = await intervalsFetch(`/athlete/${target}/wellness?${qs}`,
       );
       return ok(data);
     },
@@ -1635,10 +1652,13 @@ export function registerIntervalsTools(
     },
     async ({ oldest, newest, include_workout_doc, category, athlete_id }) => {
       const target = coachTarget(athlete_id, "intervals_list_events");
-      const suffix =
-        category !== undefined ? `&category=${category.join(",")}` : "";
+      const qs = new URLSearchParams({
+        oldest: normalizeIntervalsDateTime(oldest),
+        newest: normalizeIntervalsDateTime(newest),
+      });
+      if (category !== undefined) qs.set("category", category.join(","));
       const data = await intervalsFetch(
-        `/athlete/${target}/events?oldest=${oldest}&newest=${newest}${suffix}`,
+        `/athlete/${target}/events?${qs}`,
       );
       if (!Array.isArray(data)) return ok(data);
       return ok(
@@ -1659,7 +1679,12 @@ export function registerIntervalsTools(
   const localDateTime = (desc: string) =>
     z
       .string()
-      .transform((s) => (/^\d{4}-\d{2}-\d{2}$/.test(s) ? `${s}T00:00:00` : s))
+      .transform((s) => {
+        const normalized = normalizeIntervalsDateTime(s);
+        return /^\d{4}-\d{2}-\d{2}$/.test(normalized)
+          ? `${normalized}T00:00:00`
+          : normalized;
+      })
       .describe(desc);
 
   const EventInputShape = {
@@ -2493,8 +2518,8 @@ export function registerIntervalsTools(
     "intervals_update_events_in_range",
     "Apply the same update to all events in a date range. Only hide_from_athlete and athlete_cannot_edit can be updated (per the Intervals API).",
     {
-      oldest: z.string().describe("Local date (ISO-8601), oldest event to update"),
-      newest: z.string().describe("Local date (ISO-8601), newest event (inclusive)"),
+      oldest: z.string().describe("Local date (ISO-8601), oldest event to update (an offset or Z suffix is stripped to local wall time)"),
+      newest: z.string().describe("Local date (ISO-8601), newest event (inclusive; an offset or Z suffix is stripped to local wall time)"),
       body: z
         .object(eventRangeUpdateFields)
         .strict()
@@ -2505,7 +2530,10 @@ export function registerIntervalsTools(
     },
     async ({ oldest, newest, body, athlete_id }) => {
       const target = coachTarget(athlete_id, "intervals_update_events_in_range");
-      const qs = new URLSearchParams({ oldest, newest });
+      const qs = new URLSearchParams({
+        oldest: normalizeIntervalsDateTime(oldest),
+        newest: normalizeIntervalsDateTime(newest),
+      });
       const data = await intervalsFetch(`/athlete/${target}/events?${qs}`, {
         method: "PUT",
         body: JSON.stringify(body),
@@ -2518,8 +2546,8 @@ export function registerIntervalsTools(
     "intervals_delete_events_in_range",
     "Delete all events in a date range matching the given categories (and optional creator).",
     {
-      oldest: z.string().describe("Local date (ISO-8601), oldest event to delete"),
-      newest: z.string().optional().describe("Local date (ISO-8601), newest event (inclusive)"),
+      oldest: z.string().describe("Local date (ISO-8601), oldest event to delete (an offset or Z suffix is stripped to local wall time)"),
+      newest: z.string().optional().describe("Local date (ISO-8601), newest event (inclusive; an offset or Z suffix is stripped to local wall time)"),
       createdById: z.string().optional().describe("Only delete events created by this athlete id"),
       category: z
         .union([z.array(z.enum(eventCategoryValues)), z.string()])
@@ -2531,7 +2559,7 @@ export function registerIntervalsTools(
     async ({ oldest, newest, createdById, category, athlete_id }) => {
       const target = coachTarget(athlete_id, "intervals_delete_events_in_range");
       const qs = new URLSearchParams();
-      qs.set("oldest", oldest);
+      qs.set("oldest", normalizeIntervalsDateTime(oldest));
       // A JSON-array string ('["WORKOUT"]') is not a documented shape, but
       // callers send it; parse it to the comma-separated form instead of
       // passing the literal text through (Intervals 422s on it).
@@ -2549,7 +2577,7 @@ export function registerIntervalsTools(
         }
       }
       qs.set("category", categoryParam);
-      if (newest !== undefined) qs.set("newest", newest);
+      if (newest !== undefined) qs.set("newest", normalizeIntervalsDateTime(newest));
       if (createdById !== undefined) qs.set("createdById", createdById);
       const data = await intervalsFetch(`/athlete/${target}/events?${qs}`, {
         method: "DELETE",
@@ -3586,16 +3614,16 @@ export function registerIntervalsTools(
     "intervals_get_athlete_summary",
     "Get a summary view across the athlete's data (optionally filtered by date range and tags).",
     {
-      start: z.string().optional().describe("Local ISO-8601 start"),
-      end: z.string().optional().describe("Local ISO-8601 end"),
+      start: z.string().optional().describe("Local ISO-8601 start (an offset or Z suffix is stripped to local wall time)"),
+      end: z.string().optional().describe("Local ISO-8601 end (an offset or Z suffix is stripped to local wall time)"),
       tags: z.string().optional().describe("Comma-separated athlete tags"),
       athlete_id: athleteIdField,
     },
     async ({ start, end, tags, athlete_id }) => {
       const target = coachTarget(athlete_id, "intervals_get_athlete_summary");
       const qs = new URLSearchParams();
-      if (start !== undefined) qs.set("start", start);
-      if (end !== undefined) qs.set("end", end);
+      if (start !== undefined) qs.set("start", normalizeIntervalsDateTime(start));
+      if (end !== undefined) qs.set("end", normalizeIntervalsDateTime(end));
       if (tags !== undefined) qs.set("tags", tags);
       const suffix = qs.toString() ? `?${qs}` : "";
       const data = await intervalsFetch(`/athlete/${target}/athlete-summary${suffix}`,
@@ -4085,8 +4113,8 @@ export function registerIntervalsTools(
   // === Athlete-level analytics curves ===
 
   const AthleteCurveBaseShape = {
-    oldest: z.string().describe("Local ISO-8601 oldest date/time"),
-    newest: z.string().describe("Local ISO-8601 newest date/time (inclusive)"),
+    oldest: z.string().describe("Local ISO-8601 oldest date/time (an offset or Z suffix is stripped to local wall time)"),
+    newest: z.string().describe("Local ISO-8601 newest date/time (inclusive; an offset or Z suffix is stripped to local wall time)"),
     type: z.enum(sportTypeValues).optional().describe("Sport (Ride, Run, etc.)"),
     filters: z
       .union([z.array(activityFilterSchema), z.string()])
@@ -4106,7 +4134,10 @@ export function registerIntervalsTools(
     },
     async ({ oldest, newest, type, filters, secs, athlete_id }) => {
       const target = coachTarget(athlete_id, "intervals_get_athlete_activity_hr_curves");
-      const qs = new URLSearchParams({ oldest, newest });
+      const qs = new URLSearchParams({
+        oldest: normalizeIntervalsDateTime(oldest),
+        newest: normalizeIntervalsDateTime(newest),
+      });
       if (type !== undefined) qs.set("type", type);
       if (filters !== undefined) qs.set("filters", queryValue("filters", filters));
       if (secs !== undefined) qs.set("secs", secs);
@@ -4127,7 +4158,10 @@ export function registerIntervalsTools(
     },
     async ({ oldest, newest, type, filters, distances, gap, athlete_id }) => {
       const target = coachTarget(athlete_id, "intervals_get_athlete_activity_pace_curves");
-      const qs = new URLSearchParams({ oldest, newest });
+      const qs = new URLSearchParams({
+        oldest: normalizeIntervalsDateTime(oldest),
+        newest: normalizeIntervalsDateTime(newest),
+      });
       if (type !== undefined) qs.set("type", type);
       if (filters !== undefined) qs.set("filters", queryValue("filters", filters));
       if (distances !== undefined) qs.set("distances", distances);
@@ -4152,7 +4186,10 @@ export function registerIntervalsTools(
     },
     async ({ oldest, newest, type, filters, secs, fatigue, athlete_id }) => {
       const target = coachTarget(athlete_id, "intervals_get_athlete_activity_power_curves");
-      const qs = new URLSearchParams({ oldest, newest });
+      const qs = new URLSearchParams({
+        oldest: normalizeIntervalsDateTime(oldest),
+        newest: normalizeIntervalsDateTime(newest),
+      });
       if (type !== undefined) qs.set("type", type);
       if (filters !== undefined) qs.set("filters", queryValue("filters", filters));
       if (secs !== undefined) qs.set("secs", secs);
