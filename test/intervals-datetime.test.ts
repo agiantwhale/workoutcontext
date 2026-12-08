@@ -4,7 +4,7 @@
 // Run with: npm test   (node --test, type stripping — no build step)
 import test from "node:test";
 import assert from "node:assert/strict";
-import { normalizeIntervalsDateTime } from "../src/intervals-datetime.ts";
+import { normalizeIntervalsDate, normalizeIntervalsDateTime } from "../src/intervals-datetime.ts";
 
 test("bare dates pass through unchanged", () => {
   assert.equal(normalizeIntervalsDateTime("2026-12-07"), "2026-12-07");
@@ -69,6 +69,13 @@ test("missing seconds are filled with :00", () => {
     normalizeIntervalsDateTime("2026-12-07T00:00+05:30"),
     "2026-12-07T00:00:00",
   );
+});
+
+test("date-only variant truncates datetimes to the date", () => {
+  assert.equal(normalizeIntervalsDate("2026-12-01T00:00:00+05:30"), "2026-12-01");
+  assert.equal(normalizeIntervalsDate("2026-12-05T23:59:59Z"), "2026-12-05");
+  assert.equal(normalizeIntervalsDate("2026-12-01"), "2026-12-01");
+  assert.equal(normalizeIntervalsDate("yesterday"), "yesterday");
 });
 
 test("unrecognized values pass through unchanged for Intervals to reject", () => {

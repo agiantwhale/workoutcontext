@@ -35,3 +35,11 @@ export function normalizeIntervalsDateTime(value: string): string {
   const seconds = m[3] ?? "00";
   return `${m[1]}T${m[2]}:${seconds}`;
 }
+
+// Date-only variant for endpoints that take a yyyy-mm-dd (e.g. the
+// wellness list — Intervals 422s a datetime there with "expected
+// yyyy-mm-dd"). A datetime input is truncated to its date; anything else
+// passes through unchanged, as above.
+export function normalizeIntervalsDate(value: string): string {
+  return normalizeIntervalsDateTime(value).slice(0, 10);
+}

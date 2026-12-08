@@ -103,7 +103,7 @@ import type {
   HevySyncOptions,
   HevySyncResult,
 } from "./hevy-intervals-sync.js";
-import { normalizeIntervalsDateTime } from "./intervals-datetime.js";
+import { normalizeIntervalsDate, normalizeIntervalsDateTime } from "./intervals-datetime.js";
 import type { OAuthProviderConfig } from "./oauth.js";
 
 const INTERVALS_BASE = "https://intervals.icu/api/v1";
@@ -1545,9 +1545,11 @@ export function registerIntervalsTools(
     { ...DateRange, athlete_id: athleteIdField },
     async ({ oldest, newest, athlete_id }) => {
       const target = coachTarget(athlete_id, "intervals_get_wellness");
+      // The wellness endpoint takes yyyy-mm-dd only — a datetime 422s
+      // ("expected yyyy-mm-dd"), so truncate after normalizing.
       const qs = new URLSearchParams({
-        oldest: normalizeIntervalsDateTime(oldest),
-        newest: normalizeIntervalsDateTime(newest),
+        oldest: normalizeIntervalsDate(oldest),
+        newest: normalizeIntervalsDate(newest),
       });
       const data = await intervalsFetch(`/athlete/${target}/wellness?${qs}`,
       );
