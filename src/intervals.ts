@@ -104,6 +104,7 @@ import type {
   HevySyncResult,
 } from "./hevy-intervals-sync.js";
 import { normalizeIntervalsDate, normalizeIntervalsDateTime } from "./intervals-datetime.js";
+import { applyLibraryCap } from "./library-paging.js";
 import type { OAuthProviderConfig } from "./oauth.js";
 
 const INTERVALS_BASE = "https://intervals.icu/api/v1";
@@ -3208,12 +3209,29 @@ export function registerIntervalsTools(
 
   server.tool(
     "intervals_list_library_workouts",
-    "List the athlete's workout library (saved workouts, distinct from calendar events).",
-    { athlete_id: athleteIdField },
-    async ({ athlete_id }) => {
+    "List the athlete's workout library (saved workouts, distinct from calendar events). Returns at most `limit` workouts (default 100, max 500) — page with `offset`, or narrow to one folder with `folder_id`.",
+    {
+      limit: z
+        .number()
+        .int()
+        .optional()
+        .describe("Max workouts to return (default 100, max 500)."),
+      offset: z
+        .number()
+        .int()
+        .optional()
+        .describe("Skip this many workouts (after any folder filter) for paging."),
+      folder_id: z
+        .number()
+        .int()
+        .optional()
+        .describe("Only workouts in this folder (see intervals_list_folders for ids)."),
+      athlete_id: athleteIdField,
+    },
+    async ({ limit, offset, folder_id, athlete_id }) => {
       const target = coachTarget(athlete_id, "intervals_list_library_workouts");
       const data = await intervalsFetch(`/athlete/${target}/workouts`);
-      return ok(data);
+      return ok(applyLibraryCap(data, { limit, offset, folderId: folder_id }));
     },
   );
 
@@ -3344,12 +3362,19 @@ export function registerIntervalsTools(
 
   server.tool(
     "intervals_list_folders",
-    "List workout folders for the athlete.",
-    { athlete_id: athleteIdField },
-    async ({ athlete_id }) => {
+    "List workout folders for the athlete. Returns at most `limit` folders (default 100, max 500).",
+    {
+      limit: z
+        .number()
+        .int()
+        .optional()
+        .describe("Max folders to return (default 100, max 500)."),
+      athlete_id: athleteIdField,
+    },
+    async ({ limit, athlete_id }) => {
       const target = coachTarget(athlete_id, "intervals_list_folders");
       const data = await intervalsFetch(`/athlete/${target}/folders`);
-      return ok(data);
+      return ok(applyLibraryCap(data, { limit }));
     },
   );
 
