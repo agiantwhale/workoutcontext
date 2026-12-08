@@ -4,6 +4,15 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-05-01",
   "compatibility_flags": ["nodejs_compat"],
+  // Minify the bundle (2.49 MB -> 1.39 MB measured Dec 8, 2026) so the DO
+  // isolate keeps more of its 128 MB headroom. Inheritable: applies to
+  // staging too. upload_source_maps pins the Wrangler >=4.150 default
+  // (upload maps) and fails the deploy if a map cannot be resolved, so
+  // stack traces in Workers Logs map back to src/*.ts instead of
+  // minified positions. Maps are not served publicly and do not affect
+  // CPU time, bundle size, or cold starts (applied after the run).
+  "minify": true,
+  "upload_source_maps": true,
   // Generates src/generated/commit.ts (gitignored) before every bundle so the
   // worker can render the deployed commit SHA in page footers. Runs regardless
   // of how wrangler is invoked (direct `wrangler deploy`, `npm run deploy`,
