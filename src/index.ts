@@ -126,6 +126,19 @@ const SERVER_INSTRUCTIONS = [
   "Drift triage when filing debug_trace: always populate `mcpToolBaseline` (the build hash baked into the `check_server_version` tool's description — read it straight out of that description, no tool call needed) and, if a WorkoutContext skill is loaded in this session, `skillVersion` (the short SHA from the SKILL.md footer line that starts with \"Built from\"). The server compares both against its own current build and tags drift in the report. Without these, the maintainer can't tell whether a bug is a real bug or a stale-cache artifact.",
 ].join("\n");
 
+// Byte size of a tool result's text content — the stringified length
+// ok() already computed — so a future memory-limit reset correlates to
+// a payload size directly (Dec 8, 2026: the library-list resets).
+function responseBytes(result: unknown): number {
+  const content = (result as { content?: Array<{ text?: unknown }> } | null)
+    ?.content;
+  if (!Array.isArray(content)) return 0;
+  return content.reduce(
+    (n, c) => n + (typeof c.text === "string" ? c.text.length : 0),
+    0,
+  );
+}
+
 export class WorkoutContextMCP extends McpAgent<Env, unknown, Props> {
   server = new McpServer(
     { name: "workoutcontext.fit", version: "0.1.0" },
@@ -195,7 +208,12 @@ export class WorkoutContextMCP extends McpAgent<Env, unknown, Props> {
           const start = Date.now();
           try {
             const result = await handler(...callArgs);
-            log.info("tools/call", { name, ms: Date.now() - start, status: "ok" });
+            log.info("tools/call", {
+              name,
+              ms: Date.now() - start,
+              status: "ok",
+              bytes: responseBytes(result),
+            });
             return result;
           } catch (e) {
             log.info("tools/call", { name, ms: Date.now() - start, status: "error" }, toolCallErrorNote(e, callArgs[0]));
