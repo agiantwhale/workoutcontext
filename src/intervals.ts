@@ -3561,16 +3561,18 @@ export function registerIntervalsTools(
       }
       const workouts = await intervalsFetch(`/athlete/${target}/workouts`);
       const existing = findCoachingNote(workouts, folder.id, noteName);
-      const body = JSON.stringify({
-        folder_id: folder.id,
-        name: noteName,
-        description: text,
-        type: "Note",
-      });
       if (existing) {
+        // No type in the update body: the public API rejects
+        // type "Note" (422 Invalid type), and omitting it preserves
+        // whatever type the note already has — Note for notes created
+        // in the app or by the official connector.
         await intervalsFetch(`/athlete/${target}/workouts/${enc(existing.id)}`, {
           method: "PUT",
-          body,
+          body: JSON.stringify({
+            folder_id: folder.id,
+            name: noteName,
+            description: text,
+          }),
         });
         return ok({
           action: "updated",
@@ -3581,17 +3583,48 @@ export function registerIntervalsTools(
           after: text,
         });
       }
+      // Create: the public API cannot create Sport=Note entries
+      // (422 Invalid type [Note] — verified Dec 9, 2026), so create
+      // as Other, then try to flip the type to Note with an update.
+      // If the flip is also rejected the note stays Other: readable
+      // here and in the library, but the official connector may not
+      // pick it up until the athlete sets Sport to Note in the app.
       const created = (await intervalsFetch(`/athlete/${target}/workouts`, {
         method: "POST",
-        body,
+        body: JSON.stringify({
+          folder_id: folder.id,
+          name: noteName,
+          description: text,
+          type: "Other",
+        }),
       })) as { id?: unknown };
+      const createdId = typeof created?.id === "number" ? created.id : null;
+      let typeUsed = "Other";
+      if (createdId !== null) {
+        try {
+          await intervalsFetch(`/athlete/${target}/workouts/${enc(createdId)}`, {
+            method: "PUT",
+            body: JSON.stringify({ type: "Note" }),
+          });
+          typeUsed = "Note";
+        } catch {
+          // Expected on the public API; the note remains Other.
+        }
+      }
       return ok({
         action: "created",
-        id: typeof created?.id === "number" ? created.id : null,
+        id: createdId,
         folder_id: folder.id,
         name: noteName,
         before: null,
         after: text,
+        type_used: typeUsed,
+        ...(typeUsed === "Other"
+          ? {
+              note:
+                "The Intervals public API cannot create Sport=Note entries, so this note was saved as Sport=Other. It is readable here and in the library; the official Intervals connector may not read it until the athlete opens it in the library and sets Sport to Note.",
+            }
+          : {}),
       });
     },
   );
