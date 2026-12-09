@@ -97,9 +97,11 @@ import {
   CadencePlanSchema,
   cadencePlanComment,
   renderCadencePlanFromRoutine,
+  type CadenceMap,
   type CadencePlan,
   type CadenceRoutineInput,
 } from "./cadence-strength.js";
+import { CADENCE_MAP_SNAPSHOT } from "./cadence-map-snapshot.js";
 import type {
   HevySyncOptions,
   HevySyncResult,
@@ -625,9 +627,13 @@ export function registerIntervalsTools(
   // live. intervals_create_event uses it to decide whether a Hevy
   // routine create also carries the Cadence plan comment; an explicit
   // `cadence_strength` is written regardless of the setting.
+  // loadCadenceMap — the canonical Hevy → Cadence map, loaded in
+  // index.ts (runtime fetch + KV cache + snapshot fallback,
+  // src/cadence-map.ts). When absent, the bundled snapshot is used.
   opts?: {
     log?: Logger;
     getCadenceEnabled?: () => Promise<boolean>;
+    loadCadenceMap?: () => Promise<CadenceMap>;
     syncHevyWorkout?: (
       workoutId: string,
       opts?: HevySyncOptions,
@@ -1864,7 +1870,7 @@ export function registerIntervalsTools(
       .union([z.record(z.string(), z.any()), z.string()])
       .optional()
       .describe(
-        "Cadence strength plan as JSON ({cadence: 'strength', v: 1, exercises: [{exercise: {id, name}, measure, per_side?, implements?, sets: [{type?, reps?, seconds?, meters?, kg?}]}]}). Written as an HTML comment (`<!-- cadence-strength: {...} -->`) in the event description when passed, so Cadence renders the planned strength workout. Prefer deriving it: with `hevy_routine_id` the server renders the plan from the routine via the checked Hevy→Cadence map whenever your Cadence sync setting is on, so pass this only when you already have the plan JSON (e.g. from `intervals_get_workout_json_schema`-style authoring or a previous event's comment).",
+        "Cadence strength plan as JSON ({cadence: 'strength', v: 1, exercises: [{exercise: {id, name}, measure, per_side?, implements?, sets: [{type?, reps?, seconds?, meters?, kg?}]}]}). Written as an HTML comment (`<!-- cadence-strength: {...} -->`) in the event description when passed, so Cadence renders the planned strength workout. Prefer deriving it: with `hevy_routine_id` the server renders the plan from the routine via the canonical Hevy→Cadence map (wavio.co) whenever your Cadence sync setting is on, so pass this only when you already have the plan JSON (e.g. from `intervals_get_workout_json_schema`-style authoring or a previous event's comment).",
       ),
   };
 
@@ -1879,6 +1885,7 @@ export function registerIntervalsTools(
   async function resolveCadenceComment(opts: {
     cadenceStrengthRaw?: unknown;
     getCadenceEnabled?: () => Promise<boolean>;
+    loadCadenceMap?: () => Promise<CadenceMap>;
     prescription?: CadenceRoutineInput | null;
   }): Promise<{ comment: string; plan: CadencePlan } | null> {
     if (opts.cadenceStrengthRaw !== undefined) {
@@ -1897,7 +1904,8 @@ export function registerIntervalsTools(
     if (!opts.prescription) return null;
     const enabled = (await opts.getCadenceEnabled?.()) ?? false;
     if (!enabled) return null;
-    const plan = renderCadencePlanFromRoutine(opts.prescription);
+    const map = (await opts.loadCadenceMap?.()) ?? CADENCE_MAP_SNAPSHOT;
+    const plan = renderCadencePlanFromRoutine(opts.prescription, map);
     return { comment: cadencePlanComment(plan), plan };
   }
 
@@ -1997,6 +2005,7 @@ export function registerIntervalsTools(
         const cadence = await resolveCadenceComment({
           cadenceStrengthRaw,
           getCadenceEnabled: opts?.getCadenceEnabled,
+          loadCadenceMap: opts?.loadCadenceMap,
           prescription,
         });
         // Planned load and duration stay caller-provided (passed through
@@ -2043,6 +2052,7 @@ export function registerIntervalsTools(
         const cadence = await resolveCadenceComment({
           cadenceStrengthRaw,
           getCadenceEnabled: opts?.getCadenceEnabled,
+          loadCadenceMap: opts?.loadCadenceMap,
           prescription: null,
         });
         const data = await intervalsFetch(`/athlete/${target}/events`, {
@@ -2150,6 +2160,7 @@ export function registerIntervalsTools(
       const cadence = await resolveCadenceComment({
         cadenceStrengthRaw,
         getCadenceEnabled: opts?.getCadenceEnabled,
+        loadCadenceMap: opts?.loadCadenceMap,
         prescription: null,
       });
       const descriptionToSend = cadence

@@ -12,6 +12,7 @@ import { createOnboardToken, getCred, getUserSettings, setCred, type ProviderNam
 import { makeAccessTokenGetter, type OAuthProviderConfig } from "./oauth.js";
 import { isProviderEnabled, PROVIDER_UIS } from "./auth-handler.js";
 import { isCadenceSyncEnabled } from "./sync-registry.js";
+import { loadCadenceMap } from "./cadence-map.js";
 import { connectShimDescription, connectShimSteps } from "./connect-shim-text.js";
 import { registerDebugTraceTool } from "./debug-trace.js";
 import { createLogger, toolCallErrorNote } from "./logging.js";
@@ -295,6 +296,9 @@ export class WorkoutContextMCP extends McpAgent<Env, unknown, Props> {
               isCadenceSyncEnabled(
                 await getUserSettings(this.env.OAUTH_KV, userId),
               ),
+            // Canonical Hevy → Cadence map for the derived plan comment
+            // (runtime fetch + KV cache + snapshot fallback).
+            loadCadenceMap: () => loadCadenceMap(this.env.OAUTH_KV, log),
             // Manual Hevy → Intervals sync tool: the same shared function
             // the Hevy webhook calls (src/hevy-intervals-sync.ts).
             syncHevyWorkout: (workoutId, syncOpts) =>
