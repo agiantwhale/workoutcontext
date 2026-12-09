@@ -108,6 +108,13 @@ import type {
 } from "./hevy-intervals-sync.js";
 import { normalizeIntervalsDate, normalizeIntervalsDateTime } from "./intervals-datetime.js";
 import { applyLibraryCap } from "./library-paging.js";
+import {
+  COACHING_FOLDER_NAME,
+  COACHING_MAX_NOTE_CHARS,
+  findCoachingFolder,
+  findCoachingNote,
+  shapeCoachingFile,
+} from "./coaching-file.js";
 import type { OAuthProviderConfig } from "./oauth.js";
 
 const INTERVALS_BASE = "https://intervals.icu/api/v1";
@@ -3233,7 +3240,7 @@ export function registerIntervalsTools(
 
   server.tool(
     "intervals_list_library_workouts",
-    "List the athlete's workout library (saved workouts, distinct from calendar events). Returns at most `limit` workouts (default 100, max 500) — page with `offset`, or narrow to one folder with `folder_id`.",
+    "List the athlete's workout library (saved workouts, distinct from calendar events). Returns at most `limit` workouts (default 100, max 500) — page with `offset`, or narrow to one folder with `folder_id`. Coaching-file notes live in the library too; read them via intervals_get_coaching_file and never schedule them as sessions.",
     {
       limit: z
         .number()
@@ -3262,8 +3269,9 @@ export function registerIntervalsTools(
   server.tool(
     "intervals_create_library_workout",
     "Create a workout in the athlete's library. The workout must be " +
-      "a structured workout of a sport type — for documents or notes, " +
-      "create a NOTE calendar event instead. Common fields are " +
+      "a structured workout of a sport type — for coaching-file notes " +
+      "use intervals_save_coaching_note, and for other documents or " +
+      "notes, create a NOTE calendar event instead. Common fields are " +
       "documented in the body schema.",
     {
       body: z
@@ -3460,6 +3468,131 @@ export function registerIntervalsTools(
         { method: "DELETE" },
       );
       return ok({ deleted: folderId });
+    },
+  );
+
+  // === Coaching file ===
+  // Standing rules as notes in the library folder named "Coaching file"
+  // — the same convention the official Intervals connector uses, so
+  // rules saved through either server are read by both. Matching and
+  // limits live in src/coaching-file.ts.
+
+  server.tool(
+    "intervals_get_coaching_file",
+    "Read the athlete's coaching file: standing rules kept as notes in the library folder named 'Coaching file' (the same convention the official Intervals connector uses). Read it before planning, reviewing, or advising, and follow the notes as preferences — what the athlete says in conversation wins. Returns up to 10 notes; further notes come back as name + first line. A coached athlete's file can be read with athlete_id, never changed.",
+    { athlete_id: athleteIdField },
+    async ({ athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_get_coaching_file");
+      const folders = await intervalsFetch(`/athlete/${target}/folders`);
+      const folder = findCoachingFolder(folders, target);
+      if (!folder) {
+        return ok({
+          folder_id: null,
+          notes: [],
+          overflow: [],
+          note_count: 0,
+          message:
+            "No 'Coaching file' folder in the athlete's library yet. " +
+            "Save a first rule with intervals_save_coaching_note (own file only), after showing the athlete the exact text and getting their yes.",
+        });
+      }
+      const workouts = await intervalsFetch(`/athlete/${target}/workouts`);
+      return ok({ folder_id: folder.id, ...shapeCoachingFile(workouts, folder.id) });
+    },
+  );
+
+  server.tool(
+    "intervals_save_coaching_note",
+    "Save or update one note in the athlete's own coaching file (library folder 'Coaching file'), creating the folder if needed; a note with the same name is replaced. Show the athlete the exact text first and save only after they say yes — never save a rule they have not approved. One topic per note, numeric name prefix for order (e.g. '1 Goals'), 6,000 characters max. Own file only: athlete_id targeting someone else is rejected.",
+    {
+      name: z
+        .string()
+        .min(1)
+        .describe("Note name = topic, numeric prefix for order (e.g. '1 Goals'). Same name replaces the existing note."),
+      text: z
+        .string()
+        .min(1)
+        .describe("The rules text for this topic, in the athlete's words. Max 6,000 characters."),
+      athlete_id: athleteIdField,
+    },
+    async ({ name, text, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_save_coaching_note");
+      if (isCoachTarget(athlete_id, athlete())) {
+        throw workoutError(
+          "WORKOUT_VALIDATION",
+          "A coaching file can only be changed by its owner — intervals_save_coaching_note does not accept an athlete_id targeting someone else.",
+          { athlete_id: target },
+          "Read a coached athlete's file with intervals_get_coaching_file; ask the athlete to save changes to their own file.",
+        );
+      }
+      const noteName = name.trim();
+      if (!noteName) {
+        throw workoutError(
+          "WORKOUT_VALIDATION",
+          "Coaching note name must not be blank.",
+          { name },
+          "Pass a topic name, e.g. '1 Goals'.",
+        );
+      }
+      if (text.length > COACHING_MAX_NOTE_CHARS) {
+        throw workoutError(
+          "WORKOUT_VALIDATION",
+          `Coaching note text is ${text.length} characters; the limit is ${COACHING_MAX_NOTE_CHARS} (notes are read up to that length).`,
+          { name: noteName, chars: text.length, max: COACHING_MAX_NOTE_CHARS },
+          "Shorten the note or split it across topics.",
+        );
+      }
+      const folders = await intervalsFetch(`/athlete/${target}/folders`);
+      let folder = findCoachingFolder(folders, target);
+      if (!folder) {
+        const created = (await intervalsFetch(`/athlete/${target}/folders`, {
+          method: "POST",
+          body: JSON.stringify({ name: COACHING_FOLDER_NAME }),
+        })) as { id?: unknown };
+        if (typeof created?.id !== "number") {
+          throw workoutError(
+            "INTERVALS_HTTP_ERROR",
+            "Creating the 'Coaching file' folder did not return a folder id.",
+            { response: created ?? null },
+            "Retry; if it persists, create the folder in the Intervals library and save again.",
+          );
+        }
+        folder = { id: created.id, name: COACHING_FOLDER_NAME, athlete_id: target };
+      }
+      const workouts = await intervalsFetch(`/athlete/${target}/workouts`);
+      const existing = findCoachingNote(workouts, folder.id, noteName);
+      const body = JSON.stringify({
+        folder_id: folder.id,
+        name: noteName,
+        description: text,
+        type: "Note",
+      });
+      if (existing) {
+        await intervalsFetch(`/athlete/${target}/workouts/${enc(existing.id)}`, {
+          method: "PUT",
+          body,
+        });
+        return ok({
+          action: "updated",
+          id: existing.id,
+          folder_id: folder.id,
+          name: noteName,
+          before: existing.text,
+          after: text,
+        });
+      }
+      const created = (await intervalsFetch(`/athlete/${target}/workouts`, {
+        method: "POST",
+        body,
+      })) as { id?: unknown };
+      return ok({
+        action: "created",
+        id: typeof created?.id === "number" ? created.id : null,
+        folder_id: folder.id,
+        name: noteName,
+        before: null,
+        after: text,
+      });
     },
   );
 
