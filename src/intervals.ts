@@ -1,6 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { ok } from "./util.js";
+import { retryAfterMs } from "./retry-after.js";
 import { createLogger, UNKNOWN_USER_ID, verifyRefetchNote, type Logger } from "./logging.js";
 import {
   extractIntervalsList,
@@ -278,7 +279,19 @@ export function createIntervalsFetch(
     headers.set("Accept", "application/json");
     if (init.body) headers.set("Content-Type", "application/json");
 
-    const res = await fetch(`${INTERVALS_BASE}${path}`, { ...init, headers });
+    let res = await fetch(`${INTERVALS_BASE}${path}`, { ...init, headers });
+    if (res.status === 429) {
+      // Intervals API Terms 9.2 (effective Dec 31, 2026): back off
+      // once, honoring Retry-After, before surfacing the rate limit.
+      // Bodies are JSON strings at every call site, so resending the
+      // same init is safe.
+      const waitMs = retryAfterMs(res.headers.get("retry-after"));
+      await res.text().catch(() => undefined);
+      if (waitMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, waitMs));
+      }
+      res = await fetch(`${INTERVALS_BASE}${path}`, { ...init, headers });
+    }
     const text = await res.text();
     if (!res.ok) {
       throw new IntervalsHttpError(init.method ?? "GET", path, res.status, text);

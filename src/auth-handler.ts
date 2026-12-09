@@ -450,6 +450,9 @@ function renderPrivacyPage(): Response {
       <li>Anything else not listed in the section above</li>
     </ul>
 
+    <h2>Your AI assistant</h2>
+    <p>When your AI assistant calls a WorkoutContext tool, the data the tool returns — your workouts, activities, wellness, and the like — is delivered to that assistant, and from there it's handled under the assistant provider's own terms and privacy policy, not ours. WorkoutContext itself doesn't train any models on your data and never uses it for anything other than answering the tool call you asked for.</p>
+
     <h2>Operator access</h2>
     <p>The service operator (the single account configured as admin) can see the data listed in "What we store" — your display name, which providers you've connected, when you signed up, and the count of active OAuth grants. They cannot read your provider API keys in plaintext from any UI. They can revoke your OAuth grants (forcing re-auth) or delete your account on your behalf. All admin actions hit the same KV that you can wipe yourself at any time via <a href="/settings">/settings</a>.</p>
 
@@ -467,6 +470,9 @@ function renderPrivacyPage(): Response {
     <h2>Audit the code</h2>
     <p>This service is open source. If you want to verify exactly what's stored and how, read the source:</p>
     <pre><a href="https://github.com/agiantwhale/workoutcontext" target="_blank" rel="noopener noreferrer">https://github.com/agiantwhale/workoutcontext</a></pre>
+
+    <h2>Contact</h2>
+    <p>Questions about this policy or your data: <a href="mailto:agiantwhale@gmail.com">agiantwhale@gmail.com</a>.</p>
   `;
   return htmlResponse("Privacy", body, 200);
 }

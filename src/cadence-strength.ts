@@ -304,7 +304,7 @@ export const HEVY_CADENCE_MAP: Record<
   "6FCD7755": { c: "dips", m: "reps", t: "Chest Dip" },
   "70D4EBBF": { c: "squat-jumps", m: "reps", t: "Jump Squat" },
   "720B0D70": { c: "suspended-crossess", m: "reps", t: "Chest Fly (Suspension)" },
-  "72297E8C": { c: "biceps-curls-with-dumbbell", m: "weight_reps", t: "Waiter Curl (Dumbbell)", i: 2 },
+  "72297E8C": { c: "biceps-curls-with-dumbbell", m: "weight_reps", t: "Waiter Curl (Dumbbell)", i: 1 },
   "724CDE60": { c: "dumbbell-concentration-curl", m: "weight_reps", t: "Concentration Curl", p: true },
   "72880C57": { c: "lat-pull-down-straight-back", m: "weight_reps", t: "Vertical Traction (Machine)" },
   "729237D1": { c: "weighted-pull-up", m: "weighted_reps", t: "Pull Up (Weighted)" },
