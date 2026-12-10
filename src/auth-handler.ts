@@ -566,7 +566,30 @@ function renderFeaturesPage(): Response {
 // === OAuth /authorize (MCP client flow) =====================================
 
 async function handleAuthorizeGet(request: Request, env: Env): Promise<Response> {
-  const oauthReqInfo = await env.OAUTH_PROVIDER.parseAuthRequest(request);
+  let oauthReqInfo: AuthRequest;
+  try {
+    oauthReqInfo = await env.OAUTH_PROVIDER.parseAuthRequest(request);
+  } catch (e) {
+    // Unknown client_id (stale connector registration, a client
+    // registered against staging, a cached id from an earlier setup)
+    // throws here. Serve recovery guidance instead of a raw worker
+    // 500: removing and re-adding the connector re-registers a fresh
+    // client and self-heals.
+    const msg = e instanceof Error ? e.message : String(e);
+    createLogger(UNKNOWN_USER_ID).info(
+      "oauth/authorize",
+      { error: msg.slice(0, 200) },
+      "authorize request rejected; serving stale-link page",
+    );
+    return htmlResponse(
+      "Sign-in link expired",
+      `<h1>This sign-in link is stale</h1>
+       <p>Your assistant sent a sign-in request WorkoutContext doesn't recognize. This usually means the connector was set up against a different server, or its registration is out of date.</p>
+       <p>To fix it: remove the WorkoutContext connector in your assistant's settings, then add it again with the server URL <strong>${escape(env.PUBLIC_URL)}/mcp</strong>. Re-adding registers a fresh connection and the sign-in will work.</p>
+       <p><a href="/">Back to setup</a></p>`,
+      400,
+    );
+  }
   if (!oauthReqInfo.clientId) {
     return new Response("Invalid OAuth request", { status: 400 });
   }
@@ -1103,10 +1126,31 @@ async function handleWithingsWeight(
   }
   const settings = await getUserSettings(env.OAUTH_KV, userId);
 
-  const enabledDests = syncsForSource("withings")
+  const toggledDests = syncsForSource("withings")
     .map((s) => s.dest)
     .filter((dest) => isSyncEnabled(settings.syncs, "withings", dest))
     .filter((dest) => WITHINGS_SYNC_DISPATCH[dest] != null);
+
+  // A toggle can outlive the destination connection (disconnecting a
+  // provider doesn't always clear sync settings). Skip disconnected
+  // dests quietly instead of erroring on every weigh-in forever.
+  const enabledDests: string[] = [];
+  for (const dest of toggledDests) {
+    const cred = await getCred(
+      env.OAUTH_KV,
+      userId,
+      dest as Parameters<typeof getCred>[2],
+    ).catch(() => null);
+    if (cred) {
+      enabledDests.push(dest);
+    } else {
+      createLogger(userId).info(
+        "withings/notify",
+        { dest },
+        "sync destination disconnected, skipping",
+      );
+    }
+  }
 
   if (enabledDests.length === 0) {
     console.log(
@@ -1151,6 +1195,16 @@ async function handleWithingsWeight(
         );
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
+        if (/disconnected/i.test(msg)) {
+          // Destination went away between the cred check and the sync;
+          // same quiet skip as the pre-check above.
+          createLogger(userId).info(
+            "withings/notify",
+            { dest },
+            "sync destination disconnected, skipping",
+          );
+          return;
+        }
         console.error(
           `[withings/notify] appli=1 sync failed userId=${userId} dest=${dest} window=[${startUnix},${endUnix}]:`,
           msg,
