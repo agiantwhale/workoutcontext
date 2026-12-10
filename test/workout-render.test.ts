@@ -1225,3 +1225,40 @@ test("race guard: WORKOUT, NOTE, PLAN, and undefined allow structured workouts",
     );
   }
 });
+
+test("missing target: plain-English error naming section and step", () => {
+  const input = {
+    version: 1,
+    sport: "Run",
+    target_metric: "power",
+    sections: [
+      {
+        name: "Main",
+        steps: [
+          { duration: { minutes: 10 }, target: { pct: 90 }, type: "work" },
+          { duration: { minutes: 2 }, type: "recovery" },
+          { duration: { minutes: 10 }, type: "work", label: "Second rep" },
+        ],
+      },
+    ],
+  };
+  assert.throws(
+    () => parseWorkoutJson(input),
+    (e: unknown) => {
+      const msg = e instanceof Error ? e.message : String(e);
+      assert.match(msg, /Step 2 in section "Main" has no target/);
+      assert.match(msg, /1 more step/);
+      assert.match(msg, /including recovery steps/);
+      assert.match(msg, /\{zone: 1\}/);
+      return true;
+    },
+  );
+});
+
+test("missing target: malformed shapes fall through to schema validation", () => {
+  assert.throws(() => parseWorkoutJson(null), /failed validation/);
+  assert.throws(
+    () => parseWorkoutJson({ version: 1, sections: "nope" }),
+    /failed validation/,
+  );
+});
