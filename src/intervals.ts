@@ -110,6 +110,11 @@ import { normalizeIntervalsDate, normalizeIntervalsDateTime } from "./intervals-
 import { applyLibraryCap } from "./library-paging.js";
 import { clampedEndIndexFromError } from "./interval-stats-clamp.js";
 import {
+  DEFAULT_STREAM_MAX_POINTS,
+  MAX_STREAM_MAX_POINTS,
+  downsampleStreams,
+} from "./stream-downsample.js";
+import {
   COACHING_FOLDER_NAME,
   COACHING_MAX_NOTE_CHARS,
   findCoachingFolder,
@@ -1506,7 +1511,8 @@ export function registerIntervalsTools(
 
   server.tool(
     "intervals_get_activity_streams",
-    "Get raw stream data for an activity (e.g. watts, heartrate, latlng, time).",
+    "Get raw stream data for an activity (e.g. watts, heartrate, latlng, time). " +
+      `Streams longer than max_points (default ${DEFAULT_STREAM_MAX_POINTS}) are stride-downsampled and the result is wrapped with a note saying so; request only the types you need.`,
     {
       activityId: z.string().min(1),
       types: z
@@ -1517,15 +1523,38 @@ export function registerIntervalsTools(
         .boolean()
         .optional()
         .describe("Include default streams alongside any specified in `types`"),
+      max_points: z
+        .number()
+        .int()
+        .min(100)
+        .max(MAX_STREAM_MAX_POINTS)
+        .optional()
+        .describe(
+          `Max points per stream before stride-downsampling (default ${DEFAULT_STREAM_MAX_POINTS}, max ${MAX_STREAM_MAX_POINTS}). Raise it only when full-rate data is genuinely needed.`,
+        ),
     },
-    async ({ activityId, types, includeDefaults }) => {
+    async ({ activityId, types, includeDefaults, max_points }) => {
       const qs = new URLSearchParams();
       if (types !== undefined) qs.set("types", types);
       if (includeDefaults !== undefined) qs.set("includeDefaults", String(includeDefaults));
       const suffix = qs.toString() ? `?${qs}` : "";
       const data = await intervalsFetch(`/activity/${enc(activityId)}/streams${suffix}`,
       );
-      return ok(data);
+      const result = downsampleStreams(
+        data,
+        max_points ?? DEFAULT_STREAM_MAX_POINTS,
+      );
+      if (!result.downsampled) return ok(result.data);
+      return ok({
+        streams: result.data,
+        note:
+          `Streams downsampled by stride ${result.stride}: ` +
+          `${result.originalPoints} points -> ${result.returnedPoints} per stream. ` +
+          `Pass a larger max_points (up to ${MAX_STREAM_MAX_POINTS}) or fewer types for higher resolution.`,
+        original_points: result.originalPoints,
+        returned_points: result.returnedPoints,
+        stride: result.stride,
+      });
     },
   );
 
