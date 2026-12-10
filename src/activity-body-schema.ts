@@ -1012,23 +1012,89 @@ export const customItemVisibilityValues = [
   "PUBLIC",
 ] as const;
 
+// One select-field option. Intervals' ActivityInputField options are
+// {text: string, value: number} (value is a float; label/name keys are
+// silently dropped — verified live Dec 10, 2026). Assistants naturally
+// send plain strings or {value: "Powerfin"} / {label: "Powerfin"},
+// which Intervals rejects with a raw Jackson deserialization 422, so
+// the schema accepts those forms and the content transform below
+// rewrites them (value defaults to the 1-based position).
+export const selectOptionSchema = z.union([
+  z.string(),
+  z
+    .object({
+      text: z.string().optional(),
+      label: z.string().optional(),
+      name: z.string().optional(),
+      value: z.union([z.number(), z.string()]).optional(),
+    })
+    .passthrough(),
+]);
+
+function normalizeSelectOptions(
+  options: z.infer<typeof selectOptionSchema>[],
+): Record<string, unknown>[] {
+  return options.map((opt, i) => {
+    const position = i + 1;
+    if (typeof opt === "string") return { text: opt, value: position };
+    const out: Record<string, unknown> = { ...opt };
+    if (out.text === undefined) {
+      if (typeof out.label === "string") out.text = out.label;
+      else if (typeof out.name === "string") out.text = out.name;
+    }
+    delete out.label;
+    delete out.name;
+    if (typeof out.value === "string") {
+      if (out.text === undefined) out.text = out.value;
+      delete out.value;
+    }
+    if (out.value === undefined && out.text !== undefined) {
+      out.value = position;
+    }
+    return out;
+  });
+}
+
+// Custom item content: the item's own definition JSON. The shape
+// depends on the item type (chart config, field spec, …), so known
+// field-spec keys are typed and everything else passes through. The
+// transform only touches select-field options; other content (charts
+// etc., whose `options` key may mean something else) is untouched.
+export const customItemContentSchema = z
+  .object({
+    code: z.string().nullable().optional(),
+    type: z.string().nullable().optional(),
+    name: z.string().nullable().optional(),
+    activityTypes: z.array(z.string()).nullable().optional(),
+    units: z.string().nullable().optional(),
+    aggregate: z.string().nullable().optional(),
+    min: z.number().nullable().optional(),
+    max: z.number().nullable().optional(),
+    processes_fit_messages: z.boolean().nullable().optional(),
+    options: z.array(selectOptionSchema).nullable().optional(),
+  })
+  .passthrough()
+  .transform((content) =>
+    content.type === "select" && Array.isArray(content.options)
+      ? { ...content, options: normalizeSelectOptions(content.options) }
+      : content,
+  );
+
 // Fields for `intervals_create_custom_item` /
-// `intervals_update_custom_item` (CustomItem). `content` is the item's
-// own definition JSON (chart config, field spec, …) and is free-form
-// by nature. The same fields serve `intervals_update_custom_item_indexes`,
-// whose body is an ARRAY of these objects (the reorder reads id + index).
+// `intervals_update_custom_item` (CustomItem). The same fields serve
+// `intervals_update_custom_item_indexes`, whose body is an ARRAY of
+// these objects (the reorder reads id + index).
 export const customItemFields = {
   type: z.enum(customItemTypeValues).nullable().optional(),
   visibility: z.enum(customItemVisibilityValues).nullable().optional(),
   name: z.string().nullable().optional(),
   description: z.string().nullable().optional(),
   image: z.string().nullable().optional(),
-  content: z
-    .record(z.string(), z.any())
+  content: customItemContentSchema
     .nullable()
     .optional()
     .describe(
-      "Item definition JSON (chart config, field spec, …). For an ACTIVITY_FIELD with content.type 'select', options are objects {text, value} with a numeric value, e.g. [{text: 'Powerfin', value: 1}] — plain strings are normalized to that shape.",
+      "Item definition JSON (chart config, field spec, …). For a field with content.type 'select', options are {text, value} objects with a numeric value, e.g. [{text: 'Powerfin', value: 1}]; plain strings are accepted and normalized to that shape.",
     ),
   index: z
     .number()

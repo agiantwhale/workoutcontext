@@ -157,3 +157,28 @@ test("chat message body accepts the type enum", () => {
   assert.equal(b.parse({ type: "TEXT", content: "hi" }).type, "TEXT");
   assert.throws(() => b.parse({ type: "DM" }), /Invalid option/);
 });
+
+test("custom item select options normalize via schema transform", () => {
+  const b = body(customItemFields);
+  const out = b.parse({
+    type: "ACTIVITY_FIELD",
+    content: {
+      code: "FinType",
+      type: "select",
+      activityTypes: ["Swim"],
+      options: ["Powerfin", { label: "Yingfa" }, { value: "Barefoot" }, { text: "Mixed", value: 9 }],
+    },
+  });
+  assert.deepEqual(out.content.options, [
+    { text: "Powerfin", value: 1 },
+    { text: "Yingfa", value: 2 },
+    { text: "Barefoot", value: 3 },
+    { text: "Mixed", value: 9 },
+  ]);
+  // Non-select content passes through untouched, options key included.
+  const chart = b.parse({
+    type: "FITNESS_CHART",
+    content: { chart: "ctl", options: ["a", "b"] },
+  });
+  assert.deepEqual(chart.content.options, ["a", "b"]);
+});
