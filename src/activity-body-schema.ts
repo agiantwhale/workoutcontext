@@ -1074,11 +1074,19 @@ export const customItemContentSchema = z
     options: z.array(selectOptionSchema).nullable().optional(),
   })
   .passthrough()
-  .transform((content) =>
-    content.type === "select" && Array.isArray(content.options)
-      ? { ...content, options: normalizeSelectOptions(content.options) }
-      : content,
-  );
+  .transform((content) => {
+    // Field types are lowercase ("select"/"numeric"/"text"); assistants
+    // send "SELECT" etc. and Intervals 422s. Lowercase known types.
+    const type =
+      typeof content.type === "string" &&
+      ["select", "numeric", "text"].includes(content.type.toLowerCase())
+        ? content.type.toLowerCase()
+        : content.type;
+    const out = type === content.type ? content : { ...content, type };
+    return type === "select" && Array.isArray(out.options)
+      ? { ...out, options: normalizeSelectOptions(out.options) }
+      : out;
+  });
 
 // Fields for `intervals_create_custom_item` /
 // `intervals_update_custom_item` (CustomItem). The same fields serve
@@ -1094,7 +1102,7 @@ export const customItemFields = {
     .nullable()
     .optional()
     .describe(
-      "Item definition JSON (chart config, field spec, …). For a field with content.type 'select', options are {text, value} objects with a numeric value, e.g. [{text: 'Powerfin', value: 1}]; plain strings are accepted and normalized to that shape.",
+      "Item definition JSON (chart config, field spec, …). Field content.type is lowercase: 'select', 'numeric', or 'text'. For a 'select' field, options are {text, value} objects with a numeric value, e.g. [{text: 'Powerfin', value: 1}]; plain strings are accepted and normalized to that shape.",
     ),
   index: z
     .number()

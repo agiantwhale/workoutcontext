@@ -182,3 +182,18 @@ test("custom item select options normalize via schema transform", () => {
   });
   assert.deepEqual(chart.content.options, ["a", "b"]);
 });
+
+test("custom item field type lowercases known types", () => {
+  const b = body(customItemFields);
+  const out = b.parse({
+    type: "ACTIVITY_FIELD",
+    content: { code: "FinType", type: "SELECT", options: ["Powerfin"] },
+  });
+  assert.equal(out.content.type, "select");
+  assert.deepEqual(out.content.options, [{ text: "Powerfin", value: 1 }]);
+  const num = b.parse({
+    type: "ACTIVITY_FIELD",
+    content: { code: "WaistCm", type: "NUMERIC" },
+  });
+  assert.equal(num.content.type, "numeric");
+});
