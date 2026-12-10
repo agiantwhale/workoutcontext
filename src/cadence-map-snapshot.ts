@@ -1,16 +1,23 @@
 // GENERATED — do not edit. Regenerate with:
 //   node scripts/generate-cadence-snapshot.ts
 //
-// Bundled fallback for the canonical Hevy → Cadence map
-// (https://wavio.co/exercises/mappings/hevy.json +
-// https://wavio.co/exercises/exercises.json, CC BY-SA 4.0), used only when the
-// runtime fetch and the KV cache are both unavailable
+// Bundled fallback for the canonical Hevy → Cadence map, used only
+// when the runtime fetch and the KV cache are both unavailable
 // (src/cadence-map.ts).
+//
+// Attribution: the data in this file is derived from the exercise
+// library by Wavio (https://wavio.co/exercises/), built on wger's
+// exercise data (https://wger.de), via
+//   https://wavio.co/exercises/mappings/hevy.json
+//   https://wavio.co/exercises/exercises.json
+// and is licensed under CC BY-SA 4.0
+// (https://creativecommons.org/licenses/by-sa/4.0/). The rest of
+// this repository is MIT-licensed; this file's data is not.
 
 import type { CadenceMap } from "./cadence-strength.js";
 
 export const CADENCE_MAP_SNAPSHOT_META = {
-  generatedAt: "2026-12-09T10:25:04.501Z",
+  generatedAt: "2026-12-10T09:05:43.455Z",
   exercisesRevision: 1,
   mapped: 438,
 } as const;
