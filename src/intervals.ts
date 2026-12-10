@@ -2702,6 +2702,7 @@ export function registerIntervalsTools(
   server.tool(
     "intervals_create_events_bulk",
     "Bulk create or upsert events. Set a stable `external_id` on every event, or a retry silently duplicates the calendar instead of deduplicating (upsert requires it). " +
+      "All events are validated before any are written — one invalid event rejects the whole batch with nothing written, so fix the flagged events and retry the full batch. " +
       "Per-event `workout` / `caption` / `hevy_routine_id` work as in `intervals_create_event`; apply any `meta.planned_load` override per event with `intervals_update_event` afterwards.",
     {
       events: z

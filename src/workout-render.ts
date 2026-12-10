@@ -651,7 +651,60 @@ export function assertStructuredWorkoutAllowedForCategory(
   }
 }
 
+// Steps without a target are the most common authoring mistake
+// (recovery steps especially — "recovery" feels like it implies one).
+// Zod would report it as a bare "sections.0.steps.2.target: Required"
+// schema issue; name the section/step in plain English instead so the
+// caller can self-correct in one retry.
+export interface MissingTarget {
+  section: string;
+  section_index: number;
+  step_index: number;
+  type?: string;
+  label?: string;
+}
+
+export function findMissingTargets(input: unknown): MissingTarget[] {
+  if (input === null || typeof input !== "object") return [];
+  const sections = (input as { sections?: unknown }).sections;
+  if (!Array.isArray(sections)) return [];
+  const missing: MissingTarget[] = [];
+  sections.forEach((section, si) => {
+    if (section === null || typeof section !== "object") return;
+    const s = section as { name?: unknown; steps?: unknown };
+    if (!Array.isArray(s.steps)) return;
+    s.steps.forEach((step, ti) => {
+      if (step === null || typeof step !== "object") return;
+      const st = step as { target?: unknown; type?: unknown; label?: unknown };
+      if (st.target === undefined || st.target === null) {
+        missing.push({
+          section: typeof s.name === "string" ? s.name : `section ${si + 1}`,
+          section_index: si,
+          step_index: ti,
+          ...(typeof st.type === "string" ? { type: st.type } : {}),
+          ...(typeof st.label === "string" ? { label: st.label } : {}),
+        });
+      }
+    });
+  });
+  return missing;
+}
+
 export function parseWorkoutJson(input: unknown): WorkoutJson {
+  const missing = findMissingTargets(input);
+  if (missing.length > 0) {
+    const first = missing[0];
+    throw workoutError(
+      "WORKOUT_VALIDATION",
+      `Step ${first.step_index + 1} in section "${first.section}" has no target` +
+        (missing.length > 1
+          ? ` (and ${missing.length - 1} more step${missing.length === 2 ? "" : "s"}).`
+          : ".") +
+        " Every step needs a target, including recovery steps.",
+      { missing_targets: missing },
+      "Add a target to each flagged step, e.g. {zone: 1} for easy/recovery, {pct: [65, 80]} for a power/HR range, or {pace: \"8:30/mi\"} — matching the workout's target_metric. Nothing was written.",
+    );
+  }
   const parsed = workoutJsonSchema.safeParse(input);
   if (!parsed.success) {
     throw validationError(
