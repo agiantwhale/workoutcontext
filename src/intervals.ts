@@ -109,6 +109,7 @@ import type {
 import { normalizeIntervalsDate, normalizeIntervalsDateTime } from "./intervals-datetime.js";
 import { applyLibraryCap } from "./library-paging.js";
 import { clampedEndIndexFromError } from "./interval-stats-clamp.js";
+import { normalizeCustomItemBody } from "./custom-item-options.js";
 import {
   DEFAULT_STREAM_MAX_POINTS,
   MAX_STREAM_MAX_POINTS,
@@ -4306,7 +4307,7 @@ export function registerIntervalsTools(
       const target = coachTarget(athlete_id, "intervals_create_custom_item");
       const data = await intervalsFetch(`/athlete/${target}/custom-item`, {
         method: "POST",
-        body: JSON.stringify(body),
+        body: JSON.stringify(normalizeCustomItemBody(body)),
       });
       return ok(data);
     },
@@ -4356,7 +4357,7 @@ export function registerIntervalsTools(
     async ({ itemId, body, athlete_id }) => {
       const target = coachTarget(athlete_id, "intervals_update_custom_item");
       const data = await intervalsFetch(`/athlete/${target}/custom-item/${enc(itemId)}`,
-        { method: "PUT", body: JSON.stringify(body) },
+        { method: "PUT", body: JSON.stringify(normalizeCustomItemBody(body)) },
       );
       return ok(data);
     },

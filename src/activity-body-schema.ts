@@ -1027,7 +1027,9 @@ export const customItemFields = {
     .record(z.string(), z.any())
     .nullable()
     .optional()
-    .describe("Item definition JSON (chart config, field spec, …)."),
+    .describe(
+      "Item definition JSON (chart config, field spec, …). For an ACTIVITY_FIELD with content.type 'select', options are objects {text, value} with a numeric value, e.g. [{text: 'Powerfin', value: 1}] — plain strings are normalized to that shape.",
+    ),
   index: z
     .number()
     .int()
