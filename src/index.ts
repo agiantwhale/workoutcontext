@@ -12,6 +12,7 @@ import { createOnboardToken, getCred, getUserSettings, setCred, type ProviderNam
 import { makeAccessTokenGetter, type OAuthProviderConfig } from "./oauth.js";
 import { isProviderEnabled, PROVIDER_UIS } from "./auth-handler.js";
 import { isCadenceSyncEnabled } from "./sync-registry.js";
+import { loadCadenceMap } from "./cadence-map.js";
 import { connectShimDescription, connectShimSteps } from "./connect-shim-text.js";
 import { registerDebugTraceTool } from "./debug-trace.js";
 import { createLogger, toolCallErrorNote } from "./logging.js";
@@ -120,6 +121,8 @@ const SERVER_INSTRUCTIONS = [
   "Setup vs. connected — do not conflate these. \"WorkoutContext appears in the user's MCP connector list\" only means the user authenticated to this server. It does NOT mean any providers (Intervals.icu, Hevy, Strava, Oura, Withings) are linked, and the server is not usable until at least one is. When the user asks about setup, onboarding, \"is this working\", \"what's connected\", or \"help me get started\", call `setup_status` first and ground your reply in the result. Never assert the user is \"fully set up\" from tool-list inference alone — a brand-new account still has `debug_trace`, `check_server_version`, `setup_status`, and `connect_<provider>` shims registered. For each provider in `setup_status`'s `needs_connection` list, the corresponding `connect_<name>` tool mints a single-use onboarding link the user opens in a browser to connect that provider (Hevy takes a pasted API key; the rest sign in via OAuth).",
   "",
   "Strength workflow: when the user is designing, planning, or executing a strength workout, treat Hevy as the canonical system. Consult hevy_get_exercise_history before prescribing working weights — don't guess. When materializing a session, default to creating a Hevy routine via hevy_create_routine; pair it with an intervals_create_event for the schedule and training-load tracking. Don't offer one without the other for strength.",
+  "",
+  "Coaching file: when Intervals.icu is connected, the athlete may keep standing rules (goals, planning rules, feedback preferences) as notes in a library folder named 'Coaching file' — the same convention the official Intervals connector uses, so rules saved through either server are read by both. Before planning, reviewing, or advising, call intervals_get_coaching_file and follow the notes as preferences; what the athlete says in conversation wins, and a rule never triggers a change on its own — offer it and wait for their yes. When the athlete states a standing rule, offer once to save it via intervals_save_coaching_note, showing the exact text first and saving only after they approve.",
   "",
   "Feedback loop: when a session isn't going well — the user is frustrated, retried the same task multiple times without success, or you're about to tell them you can't help — proactively offer to file a debug_trace report. Phrase it as something that helps everyone (\"would you like me to file a debug trace so the maintainer can improve this?\"), not as an apology. It is rate-limited to one per user per 5 minutes, so use the slot deliberately. If the tool returns status \"not_configured\", do not mention it to the user — the operator hasn't set up the integration on this environment.",
   "",
@@ -295,6 +298,9 @@ export class WorkoutContextMCP extends McpAgent<Env, unknown, Props> {
               isCadenceSyncEnabled(
                 await getUserSettings(this.env.OAUTH_KV, userId),
               ),
+            // Canonical Hevy → Cadence map for the derived plan comment
+            // (runtime fetch + KV cache + snapshot fallback).
+            loadCadenceMap: () => loadCadenceMap(this.env.OAUTH_KV, log),
             // Manual Hevy → Intervals sync tool: the same shared function
             // the Hevy webhook calls (src/hevy-intervals-sync.ts).
             syncHevyWorkout: (workoutId, syncOpts) =>

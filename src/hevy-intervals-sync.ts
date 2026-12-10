@@ -31,6 +31,7 @@ import {
   cadenceDoneField,
   renderCadenceDoneFromWorkout,
 } from "./cadence-strength.js";
+import { loadCadenceMap } from "./cadence-map.js";
 import {
   asciiClean,
   renderDescription,
@@ -535,8 +536,11 @@ export async function syncHevyWorkoutToIntervals(
     // back to the matched activity's own icu_weight (the create path has
     // no match to read from, so the profile is the only source there).
     const weightKg = profile.weightKg ?? match.icu_weight ?? null;
+    // Canonical Hevy → Cadence map (runtime fetch + KV cache + snapshot
+    // fallback; never throws — see src/cadence-map.ts).
+    const cadenceMap = await loadCadenceMap(env.OAUTH_KV, log);
     const field = cadenceDoneField(
-      renderCadenceDoneFromWorkout(workout, weightKg),
+      renderCadenceDoneFromWorkout(workout, cadenceMap, weightKg),
     );
     if (match.CadenceStrength === field) {
       cadenceSkipped = "already stamped (identical JSON)";

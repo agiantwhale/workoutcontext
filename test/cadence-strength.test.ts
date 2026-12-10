@@ -7,7 +7,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  HEVY_CADENCE_MAP,
+  buildCadenceMap,
   lookupCadenceEntry,
   measureFromSets,
   slugifyHevyTitle,
@@ -20,6 +20,10 @@ import {
   CadencePlanSchema,
   CadenceDoneSchema,
 } from "../src/cadence-strength.ts";
+import { CADENCE_MAP_SNAPSHOT } from "../src/cadence-map-snapshot.ts";
+
+// The bundled snapshot stands in for the runtime-loaded canonical map.
+const MAP = CADENCE_MAP_SNAPSHOT;
 
 // Hevy template ids for the Dec 4 C routine (hevy_list_routines).
 const IDS = {
@@ -32,9 +36,9 @@ const IDS = {
   calfRaise: "062AB91A", // Seated Calf Raise
 };
 
-test("map coverage: 426 of 451 Hevy built-ins mapped, all measures valid", () => {
-  assert.equal(Object.keys(HEVY_CADENCE_MAP).length, 426);
-  for (const e of Object.values(HEVY_CADENCE_MAP)) {
+test("snapshot coverage: 438 of 451 Hevy built-ins mapped, all measures valid", () => {
+  assert.equal(Object.keys(MAP).length, 438);
+  for (const e of Object.values(MAP)) {
     assert.ok(
       ["weight_reps", "assisted_reps", "weighted_reps", "reps", "time", "weight_time", "distance_time", "weight_distance"].includes(e.m),
       e.t,
@@ -44,13 +48,13 @@ test("map coverage: 426 of 451 Hevy built-ins mapped, all measures valid", () =>
 });
 
 test("map: Jae's C-routine templates resolve to the Dec 4 verified entries", () => {
-  assert.equal(lookupCadenceEntry("4E5257DE")?.c, "close-grip-lat-pull-down");
-  assert.equal(lookupCadenceEntry("B5D3A742")?.c, "bulgarian-squat-with-dumbbells");
-  assert.equal(lookupCadenceEntry("B5D3A742")?.i, 2);
-  assert.equal(lookupCadenceEntry("B5D3A742")?.p, true);
-  assert.equal(lookupCadenceEntry("062AB91A")?.c, "sitting-calf-raises");
-  assert.equal(lookupCadenceEntry("not-a-template-id"), undefined);
-  assert.equal(lookupCadenceEntry(null), undefined);
+  assert.equal(lookupCadenceEntry(MAP, "4E5257DE")?.c, "close-grip-lat-pull-down");
+  assert.equal(lookupCadenceEntry(MAP, "B5D3A742")?.c, "bulgarian-squat-with-dumbbells");
+  assert.equal(lookupCadenceEntry(MAP, "B5D3A742")?.i, 2);
+  assert.equal(lookupCadenceEntry(MAP, "B5D3A742")?.p, true);
+  assert.equal(lookupCadenceEntry(MAP, "062AB91A")?.c, "sitting-calf-raises");
+  assert.equal(lookupCadenceEntry(MAP, "not-a-template-id"), undefined);
+  assert.equal(lookupCadenceEntry(MAP, null), undefined);
 });
 
 // C routine prescription, as built by buildHevyRoutinePrescription
@@ -102,7 +106,7 @@ function cRoutine() {
 }
 
 test("plan render: Dec 4 C routine — per-hand kg, per-side, warmup", () => {
-  const plan = renderCadencePlanFromRoutine(cRoutine());
+  const plan = renderCadencePlanFromRoutine(cRoutine(), MAP);
   assert.equal(plan.cadence, "strength");
   assert.equal(plan.v, 1);
   assert.equal(plan.exercises.length, 6);
@@ -132,7 +136,7 @@ test("done render: Dec 4 C workout — bodyweight included, RPE dropped", () => 
       sets: ex.sets.map((s) => ({ type: s.type, weight_kg: s.weight_kg, reps: s.reps, rpe: 8 })),
     })),
   };
-  const done = renderCadenceDoneFromWorkout(workout, 62.63);
+  const done = renderCadenceDoneFromWorkout(workout, MAP, 62.63);
   assert.equal(done.bodyweight, 62.63);
   assert.equal(done.exercises.length, 6);
   // No RPE anywhere in the emitted JSON.
@@ -151,6 +155,7 @@ test("done render: no bodyweight sets → bodyweight omitted", () => {
         },
       ],
     },
+    MAP,
     62.63,
   );
   assert.equal(done.bodyweight, undefined);
@@ -166,7 +171,7 @@ test("fallback: unknown template id renders by name, measure from sets", () => {
         sets: [{ type: "normal", weight_kg: null, reps: 10, distance_meters: null, duration_seconds: null, rpe: null }],
       },
     ],
-  });
+  }, MAP);
   assert.equal(plan.exercises[0].exercise.id, "pogo-hop");
   assert.equal(plan.exercises[0].exercise.name, "Pogo Hop");
   assert.equal(plan.exercises[0].measure, "reps");
@@ -188,7 +193,7 @@ test("slugifyHevyTitle", () => {
 });
 
 test("comment: one line, escaped, round-trips via extract", () => {
-  const plan = renderCadencePlanFromRoutine(cRoutine());
+  const plan = renderCadencePlanFromRoutine(cRoutine(), MAP);
   const comment = cadencePlanComment(plan);
   assert.ok(comment.startsWith("<!-- cadence-strength: {"));
   assert.ok(comment.endsWith(" -->"));
@@ -201,7 +206,7 @@ test("comment: one line, escaped, round-trips via extract", () => {
 });
 
 test("comment: '--' in JSON throws", () => {
-  const bad = renderCadencePlanFromRoutine(cRoutine());
+  const bad = renderCadencePlanFromRoutine(cRoutine(), MAP);
   // Force a '--' into a name to prove the guard fires.
   bad.exercises[0].exercise.name = "A--B";
   assert.throws(() => cadencePlanComment(bad), /--/);
@@ -218,6 +223,7 @@ test("done field: compact JSON string, parses back", () => {
         },
       ],
     },
+    MAP,
     null,
   );
   const field = cadenceDoneField(done);
@@ -226,8 +232,8 @@ test("done field: compact JSON string, parses back", () => {
 });
 
 test("empty routine / workout throws", () => {
-  assert.throws(() => renderCadencePlanFromRoutine({ exercises: [] }), /exercises/);
-  assert.throws(() => renderCadenceDoneFromWorkout({ exercises: [] }), /exercises/);
+  assert.throws(() => renderCadencePlanFromRoutine({ exercises: [] }, MAP), /exercises/);
+  assert.throws(() => renderCadenceDoneFromWorkout({ exercises: [] }, MAP), /exercises/);
 });
 
 test("hasCadenceStrengthField: matches only the ACTIVITY_FIELD with the code", () => {
@@ -256,4 +262,89 @@ test("hasCadenceStrengthField: matches only the ACTIVITY_FIELD with the code", (
   assert.equal(hasCadenceStrengthField([]), false);
   assert.equal(hasCadenceStrengthField(null), false);
   assert.equal(hasCadenceStrengthField({ items: [field] }), false);
+});
+
+test("buildCadenceMap: extracts compact entries from the published shapes", () => {
+  // 150 synthetic rows to clear the sanity floor, plus edge rows.
+  const mapping: { format: number; exercises: Record<string, { id: string }> } = {
+    format: 1,
+    exercises: {},
+  };
+  const exercises: {
+    format: number;
+    revision: number;
+    exercises: Record<string, unknown>[];
+  } = { format: 1, revision: 7, exercises: [] };
+  for (let n = 0; n < 150; n++) {
+    mapping.exercises[`HEVY${n}`] = { id: `ex-${n}` };
+    exercises.exercises.push({
+      id: `ex-${n}`,
+      name: `Exercise ${n}`,
+      measure: "weight_reps",
+    });
+  }
+  mapping.exercises["WAITERCURL"] = { id: "dumbbell-waiter-curl" };
+  exercises.exercises.push({
+    id: "dumbbell-waiter-curl",
+    name: "Waiter Curl (Dumbbell)",
+    measure: "weight_reps",
+    implements: 1,
+  });
+  mapping.exercises["BULGARIAN"] = { id: "bulgarian-squat-with-dumbbells" };
+  exercises.exercises.push({
+    id: "bulgarian-squat-with-dumbbells",
+    name: "Bulgarian Split Squat (Dumbbell)",
+    measure: "weight_reps",
+    per_side: true,
+    implements: 2,
+  });
+  // Rows that must be skipped: unknown Cadence id, unknown measure.
+  mapping.exercises["GHOST"] = { id: "not-in-library" };
+  mapping.exercises["BADMEASURE"] = { id: "bad-measure" };
+  exercises.exercises.push({ id: "bad-measure", name: "Bad", measure: "furlongs" });
+
+  const { map, exercisesRevision } = buildCadenceMap(mapping, exercises);
+  assert.equal(exercisesRevision, 7);
+  assert.equal(Object.keys(map).length, 152);
+  // implements 1 is omitted; per_side only when true.
+  assert.deepEqual(map["WAITERCURL"], {
+    c: "dumbbell-waiter-curl",
+    m: "weight_reps",
+    t: "Waiter Curl (Dumbbell)",
+  });
+  assert.deepEqual(map["BULGARIAN"], {
+    c: "bulgarian-squat-with-dumbbells",
+    m: "weight_reps",
+    t: "Bulgarian Split Squat (Dumbbell)",
+    p: true,
+    i: 2,
+  });
+  assert.equal(map["GHOST"], undefined);
+  assert.equal(map["BADMEASURE"], undefined);
+});
+
+test("buildCadenceMap: rejects wrong format and truncated maps", () => {
+  const exercises = { format: 1, revision: 1, exercises: [] };
+  assert.throws(
+    () => buildCadenceMap({ format: 2, exercises: {} }, exercises),
+    /hevy\.json/,
+  );
+  assert.throws(
+    () => buildCadenceMap({ format: 1, exercises: {} }, { format: 9, exercises: [] }),
+    /exercises\.json/,
+  );
+  assert.throws(() => buildCadenceMap(null, exercises), /hevy\.json/);
+  // Well-formed but nearly empty → sanity floor refuses it.
+  assert.throws(
+    () =>
+      buildCadenceMap(
+        { format: 1, exercises: { A: { id: "ex-a" } } },
+        {
+          format: 1,
+          revision: 1,
+          exercises: [{ id: "ex-a", name: "A", measure: "reps" }],
+        },
+      ),
+    /refusing/,
+  );
 });

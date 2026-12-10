@@ -298,8 +298,9 @@ export const libraryWorkoutBodyFields = {
     .optional()
     .describe(
       "Sport type — must be one of the listed values (e.g. 'Run'). " +
-        "Library workouts are structured workouts; there is no 'Note' " +
-        "type — for documents, create a NOTE calendar event instead.",
+        "Library workouts are structured workouts; coaching-file notes " +
+        "go through intervals_save_coaching_note, other documents " +
+        "through a NOTE calendar event.",
     ),
   name: z.string().nullable().optional().describe("Workout name."),
   description: z
