@@ -1800,7 +1800,9 @@ export function registerIntervalsTools(
     category: z
       .enum(eventCategoryValues)
       .default("WORKOUT")
-      .describe("Event category. Defaults to WORKOUT."),
+      .describe(
+        "Event category. Defaults to WORKOUT. TARGET events require a `type` (the sport the target applies to).",
+      ),
     name: z.string().min(1),
     description: z
       .string()
@@ -1968,7 +1970,7 @@ export function registerIntervalsTools(
     "Create a calendar event (planned workout, race, note). For a planned workout with structure, pass it as structured JSON via `workout` (+ optional `caption`); the server renders DSL, stores the JSON in an HTML comment, and verifies the result. Raw DSL in `description` still works. " +
       "For strength, pass `hevy_routine_id` to schedule a Hevy routine directly (the server fetches it, renders the prescription table, and stores the prescription JSON in an HTML comment; `type` defaults to WeightTraining). " +
       "For strength events, the Cadence plan is stored as an HTML comment automatically when your Cadence sync setting is on (Settings → Strength workouts → Cadence): with `hevy_routine_id` the plan is derived from the routine; pass `cadence_strength` explicitly when you already have the plan JSON. " +
-      "Categories: WORKOUT, RACE_A, RACE_B, RACE_C, NOTE, PLAN, HOLIDAY, SICK, INJURED, SET_EFTP, FITNESS_DAYS, SEASON_START, TARGET, SET_FITNESS. NOTEs have no `type`, and their descriptions render Markdown.",
+      "Categories: WORKOUT, RACE_A, RACE_B, RACE_C, NOTE, PLAN, HOLIDAY, SICK, INJURED, SET_EFTP, FITNESS_DAYS, SEASON_START, TARGET, SET_FITNESS. NOTEs have no `type`, and their descriptions render Markdown. TARGET events require a `type` (the sport the target applies to).",
     {
       ...EventInputShape,
       ...WorkoutParamsShape,
