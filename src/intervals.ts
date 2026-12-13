@@ -1519,8 +1519,22 @@ export function registerIntervalsTools(
     {
       activityId: z.string().min(1),
       types: z
-        .string()
+        .union([z.string(), z.array(z.string())])
         .optional()
+        .transform((value) => {
+          if (value === undefined) return undefined;
+          // Assistants sometimes send a JSON-encoded array string
+          // ('["time","watts"]') or a real array; Intervals wants
+          // comma-separated. Normalize all three shapes.
+          const raw = Array.isArray(value) ? value.join(",") : value.trim();
+          const inner =
+            raw.startsWith("[") && raw.endsWith("]") ? raw.slice(1, -1) : raw;
+          return inner
+            .split(",")
+            .map((part) => part.trim().replace(/^["']|["']$/g, ""))
+            .filter(Boolean)
+            .join(",");
+        })
         .describe("Comma-separated stream types (e.g. 'watts,heartrate,time'). Common types: time, distance, latlng, altitude, velocity_smooth, heartrate, cadence, watts, temp, moving, grade_smooth, torque, trainer_power, trainer_resistance. Speed is 'velocity_smooth' — there is no 'speed' stream. Any other type is accepted too (activities can carry custom streams); check the activity's `stream_types` via intervals_get_activity to see what it has."),
       includeDefaults: z
         .boolean()
