@@ -26,12 +26,20 @@ const WorkoutExerciseSchema = z.object({
   sets: z.array(SetSchema),
 });
 
+// Hevy's routine endpoints reject unknown set keys (400 "Unrecognized
+// key(s) in object: 'rpe'", prod Dec 13, 2026) — routines carry no RPE;
+// only logged workouts do. Omitting rpe here makes zod strip it from
+// routine payloads instead of forwarding it to a 400.
+const RoutineSetSchema = SetSchema.omit({ rpe: true });
+
 const RoutineExerciseSchema = z.object({
   exercise_template_id: z.string().describe("Look up via hevy_list_exercise_templates: IDs are stable. Don't guess."),
   superset_id: z.number().int().nullable().optional(),
   rest_seconds: z.number().int().nullable().optional(),
   notes: z.string().nullable().optional(),
-  sets: z.array(SetSchema),
+  sets: z
+    .array(RoutineSetSchema)
+    .describe("Prescribed sets. Routines carry no RPE (Hevy rejects it); put target RPE in notes instead."),
 });
 
 const ExerciseTypeEnum = z.enum([
