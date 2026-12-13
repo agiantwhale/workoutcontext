@@ -473,7 +473,7 @@ export const sportSettingsFields = {
         "there is no NONE value.",
     ),
   pace_load_type: z
-    .enum(["RUN", "SWIM"])
+    .enum(["RUN", "SWIM", "BIKE", "RIDE", "CYCLING", "ROW", "WALK", "HIKE"])
     .nullable()
     .optional()
     .describe(
