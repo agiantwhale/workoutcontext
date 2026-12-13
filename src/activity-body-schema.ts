@@ -157,6 +157,53 @@ export const activityBodyFields = {
     .nullable()
     .optional()
     .describe("Activity sub-type."),
+  // Intervals native strength sets (Dec 2026): the same format Cadence
+  // and the native Hevy integration write. The server enriches
+  // category/muscles/secondary from the exercise id and computes
+  // kg_lifted; {exercises: []} clears (null is a PUT no-op).
+  strength: z
+    .object({
+      exercises: z.array(
+        z
+          .object({
+            id: z.string().min(1),
+            name: z.string().min(1),
+            measure: z.enum([
+              "weight_reps",
+              "assisted_reps",
+              "weighted_reps",
+              "reps",
+              "time",
+              "weight_time",
+              "distance_time",
+              "weight_distance",
+            ]),
+            per_side: z.boolean().optional(),
+            implements: z.number().int().positive().optional(),
+            rest: z.number().int().nonnegative().optional(),
+            sets: z
+              .array(
+                z
+                  .object({
+                    type: z.enum(["warmup", "drop", "failure"]).optional(),
+                    reps: z.number().int().nonnegative().optional(),
+                    seconds: z.number().int().nonnegative().optional(),
+                    meters: z.number().nonnegative().optional(),
+                    kg: z.number().nonnegative().optional(),
+                    rpe: z.number().min(0).max(10).optional(),
+                  })
+                  .passthrough(),
+              )
+              .min(1),
+          })
+          .passthrough(),
+      ),
+    })
+    .nullable()
+    .optional()
+    .describe(
+      "Native strength sets: {exercises: [{id, name, measure, sets: [{reps, kg, rpe, type}]}]}. kg is per implement (implements: 2 for a pair). The server adds muscles/category from the exercise id and computes kg_lifted. {exercises: []} clears the sets.",
+    ),
 };
 
 // Manual-activity create fields: the shared Activity fields plus the

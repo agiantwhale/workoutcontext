@@ -231,6 +231,7 @@ export interface CadenceHevySetInput {
   reps?: number | null;
   duration_seconds?: number | null;
   distance_meters?: number | null;
+  rpe?: number | null;
 }
 
 export interface CadenceHevyExerciseInput {
@@ -471,6 +472,112 @@ export function cadencePlanComment(plan: CadencePlan): string {
 // JSON string value.
 export function cadenceDoneField(done: CadenceDone): string {
   return JSON.stringify(done);
+}
+
+// === Intervals native strength format =======================================
+//
+// Since Dec 2026 intervals.icu stores strength sets natively on the
+// activity's `strength` field (David's backend fields, exercise library
+// from Cadence): {exercises: [{id, name, measure, category, muscles,
+// secondary, sets, implements?}]}. The server enriches category/muscles/
+// secondary from the exercise id on write and computes kg_lifted
+// (warm-ups count, implements multiply). Verified live Dec 13, 2026:
+// PUT {strength} on an activity stores it enriched; {exercises: []}
+// clears it (null is a no-op, per PUT semantics); kg_lifted goes stale
+// on clear. Native sets also carry per-set `rpe`, which the Cadence
+// custom-field format drops — so the native render merges Hevy RPE back
+// in by exercise/set index.
+
+export const NativeStrengthSetSchema = CadenceSetSchema.extend({
+  rpe: z.number().min(0).max(10).optional(),
+});
+
+export const NativeStrengthExerciseSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  measure: CadenceMeasureSchema,
+  category: z.string().optional(),
+  muscles: z.array(z.string()).optional(),
+  secondary: z.array(z.string()).optional(),
+  per_side: z.boolean().optional(),
+  implements: z.number().int().positive().optional(),
+  rest: z.number().int().nonnegative().optional(),
+  sets: z.array(NativeStrengthSetSchema).min(1),
+});
+
+export const NativeStrengthSchema = z.object({
+  exercises: z.array(NativeStrengthExerciseSchema).min(1),
+});
+
+export type NativeStrength = z.infer<typeof NativeStrengthSchema>;
+
+// Flatten a rendered Cadence done object into the native shape, merging
+// per-set RPE from the Hevy workout (index-aligned: the done renderer
+// keeps exercise/set order, skipping only empty exercises — the same
+// filter is applied here).
+export function renderNativeStrength(
+  done: CadenceDone,
+  workout: CadenceHevyWorkoutInput,
+): NativeStrength {
+  const hevyExercises = (workout.exercises ?? []).filter(
+    (ex) => (ex.sets ?? []).length > 0,
+  );
+  const exercises = done.exercises.map((ex, i) => {
+    const hevySets = hevyExercises[i]?.sets ?? [];
+    return {
+      id: ex.exercise.id,
+      name: ex.exercise.name,
+      measure: ex.measure,
+      ...(ex.per_side ? { per_side: ex.per_side } : {}),
+      ...(ex.implements ? { implements: ex.implements } : {}),
+      ...(ex.rest != null ? { rest: ex.rest } : {}),
+      sets: ex.sets.map((s, j) => {
+        const rpe = hevySets[j]?.rpe;
+        return {
+          ...s,
+          ...(typeof rpe === "number" && rpe > 0 ? { rpe } : {}),
+        };
+      }),
+    };
+  });
+  const parsed = NativeStrengthSchema.safeParse({ exercises });
+  if (!parsed.success) {
+    throw new Error(
+      `Native strength render failed validation: ${parsed.error.issues
+        .map((i) => `${i.path.join(".")}: ${i.message}`)
+        .join("; ")}`,
+    );
+  }
+  return parsed.data;
+}
+
+// Idempotency check for the native write: compare the activity's stored
+// strength (server-enriched with category/muscles/secondary) against a
+// fresh render, ignoring the enriched fields and key order.
+export function nativeStrengthEquals(
+  existing: unknown,
+  rendered: NativeStrength,
+): boolean {
+  const parsed = NativeStrengthSchema.safeParse(existing);
+  if (!parsed.success) return false;
+  const strip = (s: NativeStrength) =>
+    s.exercises.map((ex) => ({
+      id: ex.id,
+      name: ex.name,
+      measure: ex.measure,
+      per_side: ex.per_side ?? null,
+      implements: ex.implements ?? null,
+      rest: ex.rest ?? null,
+      sets: ex.sets.map((set) => ({
+        type: set.type ?? null,
+        reps: set.reps ?? null,
+        seconds: set.seconds ?? null,
+        meters: set.meters ?? null,
+        kg: set.kg ?? null,
+        rpe: set.rpe ?? null,
+      })),
+    }));
+  return JSON.stringify(strip(parsed.data)) === JSON.stringify(strip(rendered));
 }
 
 // Does the athlete's custom-item list carry the CadenceStrength activity

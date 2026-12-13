@@ -19,6 +19,9 @@ import {
   hasCadenceStrengthField,
   CadencePlanSchema,
   CadenceDoneSchema,
+  renderNativeStrength,
+  nativeStrengthEquals,
+  NativeStrengthSchema,
 } from "../src/cadence-strength.ts";
 import { CADENCE_MAP_SNAPSHOT } from "../src/cadence-map-snapshot.ts";
 
@@ -347,4 +350,41 @@ test("buildCadenceMap: rejects wrong format and truncated maps", () => {
       ),
     /refusing/,
   );
+});
+
+test("native strength: flattens done, merges RPE, equals ignores enrichment", () => {
+  const workout = {
+    exercises: [
+      {
+        exercise_template_id: IDS.inclineBench,
+        title: "Incline Bench Press (Dumbbell)",
+        sets: [
+          { type: "warmup", weight_kg: 31.75, reps: 10 },
+          { type: "normal", weight_kg: 63.5, reps: 8, rpe: 8.5 },
+        ],
+      },
+      { exercise_template_id: null, title: "Empty", sets: [] },
+    ],
+  };
+  const done = renderCadenceDoneFromWorkout(workout, MAP, 62.63);
+  const native = renderNativeStrength(done, workout);
+  assert.ok(NativeStrengthSchema.safeParse(native).success);
+  assert.equal(native.exercises.length, 1);
+  const ex = native.exercises[0];
+  assert.equal(ex.name, "Incline Bench Press (Dumbbell)");
+  assert.equal(ex.implements, 2);
+  assert.equal(ex.sets[0].type, "warmup");
+  assert.equal(ex.sets[0].rpe, undefined);
+  assert.equal(ex.sets[1].kg, 31.75);
+  assert.equal(ex.sets[1].rpe, 8.5);
+  // Server-enriched stored value compares equal; a changed set does not.
+  const enriched = JSON.parse(JSON.stringify(native));
+  enriched.exercises[0].category = "chest";
+  enriched.exercises[0].muscles = ["pectorals"];
+  enriched.exercises[0].secondary = ["triceps"];
+  assert.ok(nativeStrengthEquals(enriched, native));
+  enriched.exercises[0].sets[1].reps = 9;
+  assert.ok(!nativeStrengthEquals(enriched, native));
+  assert.ok(!nativeStrengthEquals(null, native));
+  assert.ok(!nativeStrengthEquals({ exercises: [] }, native));
 });

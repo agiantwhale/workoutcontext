@@ -29,7 +29,10 @@ import { createLogger, type Logger } from "./logging.js";
 import { isCadenceSyncEnabled } from "./sync-registry.js";
 import {
   cadenceDoneField,
+  nativeStrengthEquals,
   renderCadenceDoneFromWorkout,
+  renderNativeStrength,
+  type NativeStrength,
 } from "./cadence-strength.js";
 import { loadCadenceMap } from "./cadence-map.js";
 import {
@@ -92,6 +95,10 @@ interface IntervalsActivity {
   // has created the custom field and a previous sync (or Cadence itself)
   // wrote it. Read for the stamp idempotency check.
   CadenceStrength?: string | null;
+  // Intervals native strength sets (Dec 2026), server-enriched with
+  // category/muscles/secondary. Read for the native-write idempotency
+  // check.
+  strength?: NativeStrength | null;
   // Session-level perceived exertion, integer 1-10. Populated from Hevy's
   // per-set RPE aggregated via calculateSessionRpe. Drives Intervals's
   // derived session_rpe (icu_rpe × moving_time_minutes).
@@ -402,6 +409,9 @@ export interface HevySyncResult {
   // which is logged, not thrown, because the activity itself is synced).
   cadenceStamped: boolean;
   cadenceSkipped?: string | null;
+  // Native strength write outcome (always attempted, best-effort).
+  nativeStrengthWritten: boolean;
+  nativeStrengthSkipped?: string | null;
 }
 
 export interface HevySyncOptions {
@@ -528,20 +538,62 @@ export async function syncHevyWorkoutToIntervals(
   // it is idempotent: an identical field value skips the PUT.
   let cadenceStamped = false;
   let cadenceSkipped: string | null = null;
+  let nativeStrengthWritten = false;
+  let nativeStrengthSkipped: string | null = null;
   const wantCadence = isCadenceSyncEnabled(
     await getUserSettings(env.OAUTH_KV, userId),
   );
-  if (wantCadence) {
-    // bodyweight needs the athlete's weight: prefer the profile, fall
-    // back to the matched activity's own icu_weight (the create path has
-    // no match to read from, so the profile is the only source there).
-    const weightKg = profile.weightKg ?? match.icu_weight ?? null;
-    // Canonical Hevy → Cadence map (runtime fetch + KV cache + snapshot
-    // fallback; never throws — see src/cadence-map.ts).
-    const cadenceMap = await loadCadenceMap(env.OAUTH_KV, log);
-    const field = cadenceDoneField(
-      renderCadenceDoneFromWorkout(workout, cadenceMap, weightKg),
+  // Render the done sets once; both writes below consume it. The native
+  // strength write is NOT gated on the Cadence setting: `strength` is
+  // Intervals' own format (website, official connector, Cadence 1.3+),
+  // so every Hevy sync writes it. The CadenceStrength custom-field stamp
+  // stays gated until Cadence 1.3 is the App Store build and the stamp
+  // can be deprecated.
+  // bodyweight needs the athlete's weight: prefer the profile, fall
+  // back to the matched activity's own icu_weight (the create path has
+  // no match to read from, so the profile is the only source there).
+  const weightKg = profile.weightKg ?? match.icu_weight ?? null;
+  // Canonical Hevy → Cadence map (runtime fetch + KV cache + snapshot
+  // fallback; never throws — see src/cadence-map.ts).
+  const cadenceMap = await loadCadenceMap(env.OAUTH_KV, log);
+  let done: ReturnType<typeof renderCadenceDoneFromWorkout> | null = null;
+  try {
+    done = renderCadenceDoneFromWorkout(workout, cadenceMap, weightKg);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    log.info(
+      "hevy/sync",
+      { workoutId, activityId: match.id },
+      `strength render failed: ${msg}`,
     );
+    nativeStrengthSkipped = `render failed: ${msg.slice(0, 200)}`;
+    cadenceSkipped = nativeStrengthSkipped;
+  }
+  if (done) {
+    // Native strength (isolated, best-effort, idempotent against the
+    // server-enriched stored value).
+    try {
+      const native = renderNativeStrength(done, workout);
+      if (nativeStrengthEquals(match.strength, native)) {
+        nativeStrengthSkipped = "already written (identical sets)";
+      } else {
+        await updateIntervalsActivity(intervalsToken, match.id, {
+          strength: native,
+        });
+        nativeStrengthWritten = true;
+      }
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      log.info(
+        "hevy/sync",
+        { workoutId, activityId: match.id },
+        `native strength write failed: ${msg}`,
+      );
+      nativeStrengthSkipped = `write failed: ${msg.slice(0, 200)}`;
+    }
+  }
+  if (wantCadence && done) {
+    const field = cadenceDoneField(done);
     if (match.CadenceStrength === field) {
       cadenceSkipped = "already stamped (identical JSON)";
     } else {
@@ -572,9 +624,17 @@ export async function syncHevyWorkoutToIntervals(
         }
       }
     }
-  } else {
+  } else if (!wantCadence) {
     cadenceSkipped = "Cadence sync off in /settings";
   }
 
-  return { workoutId, activityId: match.id, created, cadenceStamped, cadenceSkipped };
+  return {
+    workoutId,
+    activityId: match.id,
+    created,
+    cadenceStamped,
+    cadenceSkipped,
+    nativeStrengthWritten,
+    nativeStrengthSkipped,
+  };
 }
