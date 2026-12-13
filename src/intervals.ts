@@ -2,6 +2,11 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { ok } from "./util.js";
 import { retryAfterMs } from "./retry-after.js";
+import {
+  addActivitiesFormatted,
+  addAthleteFormatted,
+  addWellnessFormatted,
+} from "./formatted-fields.js";
 import { createLogger, UNKNOWN_USER_ID, verifyRefetchNote, type Logger } from "./logging.js";
 import {
   extractIntervalsList,
@@ -779,7 +784,7 @@ export function registerIntervalsTools(
 
   server.tool(
     "intervals_list_activities",
-    "List the athlete's activities in a date range (oldest..newest, YYYY-MM-DD).",
+    "List the athlete's completed activities in a date range (oldest..newest, YYYY-MM-DD); this is the main read for recent training. Raw fields are metric (distance in metres, moving_time/elapsed_time in seconds, average_speed in m/s), with *_text companions (distance_text, moving_time_text, average_pace_text on runs) to quote directly. For planned workouts use intervals_list_events; for one activity in full, intervals_get_activity.",
     { ...DateRange, athlete_id: athleteIdField },
     async ({ oldest, newest, athlete_id }) => {
       const target = coachTarget(athlete_id, "intervals_list_activities");
@@ -789,7 +794,7 @@ export function registerIntervalsTools(
       });
       const data = await intervalsFetch(`/athlete/${target}/activities?${qs}`,
       );
-      return ok(data);
+      return ok(addActivitiesFormatted(data));
     },
   );
 
@@ -802,7 +807,7 @@ export function registerIntervalsTools(
       const target = coachTarget(athlete_id, "intervals_get_activity");
       try {
         const data = await intervalsFetch(`/activity/${enc(activityId)}`);
-        return ok(data);
+        return ok(addActivitiesFormatted(data));
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         if (!msg.includes("404")) throw e;
@@ -828,7 +833,7 @@ export function registerIntervalsTools(
 
   server.tool(
     "intervals_get_activities",
-    "Fetch multiple activities by comma-separated ids (e.g. 'i123,i456'). Optionally include interval data.",
+    "Fetch multiple activities by comma-separated ids (e.g. 'i123,i456') in one call. Set intervals:true to include icu_intervals and icu_groups (the detected laps/segments) without a second round-trip per activity. Returns the same *_text companion fields as intervals_list_activities.",
     {
       ids: z.string().min(1).describe("Comma-separated activity ids"),
       intervals: z
@@ -844,7 +849,7 @@ export function registerIntervalsTools(
       const suffix = qs.toString() ? `?${qs}` : "";
       const data = await intervalsFetch(`/athlete/${target}/activities/${enc(ids)}${suffix}`,
       );
-      return ok(data);
+      return ok(addActivitiesFormatted(data));
     },
   );
 
@@ -892,13 +897,13 @@ export function registerIntervalsTools(
       if (limit !== undefined) qs.set("limit", String(limit));
       const data = await intervalsFetch(`/athlete/${target}/activities/search-full?${qs}`,
       );
-      return ok(data);
+      return ok(addActivitiesFormatted(data));
     },
   );
 
   server.tool(
     "intervals_search_activity_intervals",
-    "Find activities containing intervals matching the given duration/intensity criteria.",
+    "Find activities containing detected intervals matching duration (minSecs..maxSecs) and intensity (minIntensity..maxIntensity, percent) criteria. Use it to locate past sessions with, say, 10-minute threshold reps. It searches detected intervals, not planned workout steps.",
     {
       minSecs: z.number().int().describe("Min interval duration (seconds)"),
       maxSecs: z.number().int().describe("Max interval duration (seconds)"),
@@ -995,9 +1000,7 @@ export function registerIntervalsTools(
 
   server.tool(
     "intervals_update_activity",
-    "Update an activity. Pass any fields to change in the body. " +
-      "Common fields are documented in the body schema; any other " +
-      "Activity field passes through as-is.",
+    "Update a completed activity (name, gear, load, RPE, notes, type). Pass only the fields to change in the body; common fields are documented in the body schema and any other Activity field passes through as-is. Strava-sourced activities cannot be updated via the API and return a 422. To unpair from a planned event set paired_event_id to 0 (null is a no-op).",
     {
       activityId: z.string().min(1),
       // Shared field set (src/activity-body-schema.ts); a fresh object
@@ -1051,7 +1054,7 @@ export function registerIntervalsTools(
 
   server.tool(
     "intervals_delete_activity",
-    "Delete an activity.",
+    "Permanently delete a completed activity by id. There is no undo, so confirm the id with intervals_list_activities or intervals_get_activity first. Strava-sourced activities cannot be deleted via the API (422).",
     { activityId: z.string().min(1) },
     async ({ activityId }) => {
       await intervalsFetch(`/activity/${enc(activityId)}`, { method: "DELETE" });
@@ -1512,12 +1515,26 @@ export function registerIntervalsTools(
   server.tool(
     "intervals_get_activity_streams",
     "Get raw stream data for an activity (e.g. watts, heartrate, latlng, time). " +
-      `Streams longer than max_points (default ${DEFAULT_STREAM_MAX_POINTS}) are stride-downsampled and the result is wrapped with a note saying so; request only the types you need.`,
+      `Streams longer than max_points (default ${DEFAULT_STREAM_MAX_POINTS}) are stride-downsampled and the result is wrapped with a note saying so; request only the types you need. Speed is velocity_smooth in m/s (there is no speed stream), and Strava-sourced activities cannot be read via the API (422).`,
     {
       activityId: z.string().min(1),
       types: z
-        .string()
+        .union([z.string(), z.array(z.string())])
         .optional()
+        .transform((value) => {
+          if (value === undefined) return undefined;
+          // Assistants sometimes send a JSON-encoded array string
+          // ('["time","watts"]') or a real array; Intervals wants
+          // comma-separated. Normalize all three shapes.
+          const raw = Array.isArray(value) ? value.join(",") : value.trim();
+          const inner =
+            raw.startsWith("[") && raw.endsWith("]") ? raw.slice(1, -1) : raw;
+          return inner
+            .split(",")
+            .map((part) => part.trim().replace(/^["']|["']$/g, ""))
+            .filter(Boolean)
+            .join(",");
+        })
         .describe("Comma-separated stream types (e.g. 'watts,heartrate,time'). Common types: time, distance, latlng, altitude, velocity_smooth, heartrate, cadence, watts, temp, moving, grade_smooth, torque, trainer_power, trainer_resistance. Speed is 'velocity_smooth' — there is no 'speed' stream. Any other type is accepted too (activities can carry custom streams); check the activity's `stream_types` via intervals_get_activity to see what it has."),
       includeDefaults: z
         .boolean()
@@ -1615,7 +1632,7 @@ export function registerIntervalsTools(
 
   server.tool(
     "intervals_get_wellness",
-    "Wellness entries (HRV, RHR, sleep, weight, etc.) for a date range.",
+    "Wellness entries (HRV, resting HR, sleep, weight, soreness, etc.) for a date range, one row per day keyed by date. Days with nothing entered or synced still appear with fitness/fatigue (ctl/atl) but no wellness fields, so check field presence before averaging. Weight is kg with a weight_text companion; sleepSecs has sleep_text.",
     { ...DateRange, athlete_id: athleteIdField },
     async ({ oldest, newest, athlete_id }) => {
       const target = coachTarget(athlete_id, "intervals_get_wellness");
@@ -1627,19 +1644,19 @@ export function registerIntervalsTools(
       });
       const data = await intervalsFetch(`/athlete/${target}/wellness?${qs}`,
       );
-      return ok(data);
+      return ok(addWellnessFormatted(data));
     },
   );
 
   server.tool(
     "intervals_get_wellness_for_date",
-    "Get the wellness entry for a single date (YYYY-MM-DD).",
+    "Get the wellness entry for a single date (YYYY-MM-DD), including that day's fitness/fatigue (ctl/atl). Fields the athlete did not enter or sync are absent rather than zero. For a range, use intervals_get_wellness.",
     { date: z.string().describe("YYYY-MM-DD") , athlete_id: athleteIdField},
     async ({ date, athlete_id }) => {
       const target = coachTarget(athlete_id, "intervals_get_wellness_for_date");
       const data = await intervalsFetch(`/athlete/${target}/wellness/${enc(date)}`,
       );
-      return ok(data);
+      return ok(addWellnessFormatted(data));
     },
   );
 
@@ -1664,7 +1681,7 @@ export function registerIntervalsTools(
 
   server.tool(
     "intervals_update_wellness",
-    "Update a wellness entry. Common fields are documented in the body schema; any other Wellness field passes through as-is.",
+    "Update one day's wellness entry; body.id is the date (YYYY-MM-DD) and only the fields passed change. Common fields are documented in the body schema; any other Wellness field passes through as-is. To create-or-update by date with named fields, intervals_log_wellness is the same write with a flatter shape.",
     {
       body: z
         .object({ id: z.string(), ...wellnessFields })
@@ -2316,7 +2333,7 @@ export function registerIntervalsTools(
     "intervals_update_event",
     "Update an existing calendar event by id; omitted fields are left unchanged. Re-pass the full bundle on every update (`start_date_local`, `name`, `type`/`category`, `moving_time`, `icu_training_load`) or Intervals recalculates `moving_time` to a junk value (except on the structured-workout path, where Intervals derives it from the workout and any value you pass is ignored); fetch the current event first if unsure (`start_date_local` and `name` are required). " +
       "For structural changes use `workout` (full re-render), `workout_patch` (deep-merge patch), or DSL lines in `description` (re-parsed on update); sending `workout_doc.steps` on UPDATE silently drops the steps. Explicit `icu_training_load` sticks on UPDATE; on CREATE the server overwrites it with its own auto-compute. " +
-      "Re-pass `category: 'NOTE'` when updating NOTEs, or Intervals defaults them back to WORKOUT.",
+      "Re-pass `category: 'NOTE'` when updating NOTEs, or Intervals defaults them back to WORKOUT. Never follow a workout update with a description update: description and workout are mutually destructive, and a description write wipes the structured workout — put prose in caption instead.",
     {
       eventId: z.coerce.string().min(1).describe("Calendar event id (numeric ids are coerced to string)"),
       ...EventInputShape,
@@ -2540,7 +2557,7 @@ export function registerIntervalsTools(
 
   server.tool(
     "intervals_delete_event",
-    "Delete a calendar event by id. Pass the id as a string (e.g. \"127846599\"); raw numbers are coerced.",
+    "Permanently delete a planned calendar event (workout, race, note) by numeric id; there is no undo. Pass the id as a string (e.g. \"127846599\"); raw numbers are coerced. This deletes the plan only — a completed activity paired to it is untouched (see intervals_delete_activity).",
     { eventId: z.coerce.string().min(1), athlete_id: athleteIdField },
     async ({ eventId, athlete_id }) => {
       const target = coachTarget(athlete_id, "intervals_delete_event");
@@ -2671,7 +2688,7 @@ export function registerIntervalsTools(
 
   server.tool(
     "intervals_apply_plan",
-    "Apply a training plan to the athlete's calendar.",
+    "Apply a library training plan to the athlete's calendar starting at start_date_local (a full datetime, not a bare date), copying its workouts onto the calendar. The plan carries no load scaling — progression is baked into the plan's workouts. Applying again duplicates events unless the previous application is removed first.",
     {
       body: z
         .object(applyPlanFields)
@@ -3737,14 +3754,14 @@ export function registerIntervalsTools(
 
   server.tool(
     "intervals_get_athlete",
-    "Get an athlete's profile/configuration object. Pass athlete_id to read a coached or followed athlete instead of yourself; omit it to read your own profile.",
+    "Get an athlete's profile/configuration object, including sportSettings (FTP, LTHR, zones, threshold_pace in m/s with a threshold_pace_text companion) and units preferences. Pass athlete_id to read a coached or followed athlete instead of yourself; omit it to read your own profile. Read this before prescribing targets so zones and thresholds come from settings, not memory.",
     {
       athlete_id: athleteIdField,
     },
     async ({ athlete_id }) => {
       const target = coachTarget(athlete_id, "intervals_get_athlete");
       const data = await intervalsFetch(`/athlete/${enc(target)}`);
-      return ok(data);
+      return ok(addAthleteFormatted(data));
     },
   );
 
@@ -3836,7 +3853,7 @@ export function registerIntervalsTools(
 
   server.tool(
     "intervals_get_training_plan",
-    "Get the athlete's current training plan settings.",
+    "Get the athlete's current training plan settings: which library plan is attached, its start date and alias. The plan itself is a PLAN folder of workouts by week; applying it copies workouts to the calendar. Returns no plan when none is attached.",
     { athlete_id: athleteIdField },
     async ({ athlete_id }) => {
       const target = coachTarget(athlete_id, "intervals_get_training_plan");
@@ -3879,7 +3896,7 @@ export function registerIntervalsTools(
 
   server.tool(
     "intervals_get_athlete_summary",
-    "Get a summary view across the athlete's data (optionally filtered by date range and tags).",
+    "Get a summary view across the athlete's data (totals by sport, fitness/fatigue), optionally filtered by date range and tags. Use it for period totals instead of summing intervals_list_activities by hand. Dates are local wall time; an offset or Z suffix is stripped.",
     {
       start: z.string().optional().describe("Local ISO-8601 start (an offset or Z suffix is stripped to local wall time)"),
       end: z.string().optional().describe("Local ISO-8601 end (an offset or Z suffix is stripped to local wall time)"),
@@ -3965,7 +3982,7 @@ export function registerIntervalsTools(
 
   server.tool(
     "intervals_get_sport_settings",
-    "Get a single sport-settings entry by id.",
+    "Get a single sport-settings entry by id: the types it covers, FTP, LTHR, max HR, power/HR/pace zones, and threshold pace. Find ids via intervals_get_athlete (sportSettings) or intervals_list_sport_settings. Prescribe from these numbers, not from memory.",
     { id: z.string().min(1), athlete_id: athleteIdField },
     async ({ id, athlete_id }) => {
       const target = coachTarget(athlete_id, "intervals_get_sport_settings");
@@ -4043,7 +4060,7 @@ export function registerIntervalsTools(
 
   server.tool(
     "intervals_list_gear",
-    "List the athlete's gear (bikes, shoes, etc.).",
+    "List the athlete's gear (bikes, shoes, components) with ids, cumulative distance/time, and retired flags. Verify a gear id here before tagging an activity with it — never guess one. Retired gear stays listed; check the retired flag before assigning.",
     { athlete_id: athleteIdField },
     async ({ athlete_id }) => {
       const target = coachTarget(athlete_id, "intervals_list_gear");
@@ -4577,7 +4594,7 @@ export function registerIntervalsTools(
 
   server.tool(
     "intervals_get_mmp_model",
-    "Get the athlete's mean-maximal-power model fit.",
+    "Get the athlete's mean-maximal-power model fit (eFTP, W', pMax) for one activity type; type is required (e.g. Ride, Run). This is the modelled curve, not measured best efforts — for actuals use the power-curve tools. Values move as new activities are analysed.",
     { type: z.string().describe("Activity type, e.g. Ride"), athlete_id: athleteIdField },
     async ({ type, athlete_id }) => {
       const target = coachTarget(athlete_id, "intervals_get_mmp_model");
