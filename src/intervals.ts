@@ -6,6 +6,8 @@ import {
   addActivitiesFormatted,
   addAthleteFormatted,
   addWellnessFormatted,
+  unitsFromAthleteProfile,
+  type AthleteUnits,
 } from "./formatted-fields.js";
 import { createLogger, UNKNOWN_USER_ID, verifyRefetchNote, type Logger } from "./logging.js";
 import {
@@ -682,6 +684,64 @@ export function registerIntervalsTools(
 
   const intervalsFetch = createIntervalsFetch(getAccessToken);
 
+  // Athlete display units for *_text companions, cached per target
+  // athlete in this session registration. Refresh policy: an entry
+  // is reused for at most 10 minutes, then the next read that needs
+  // companions re-fetches the profile (units change rarely, but
+  // staleness is user-visible; 10 minutes matches the official
+  // connector's library cache). A failed fetch caches the dual-unit
+  // fallback for 60 seconds so a profile outage doesn't add a
+  // failing upstream call to every read. Coach targets cache under
+  // their own id, so their units never mix with the caller's.
+  const UNITS_TTL_MS = 10 * 60 * 1000;
+  const UNITS_FAILURE_TTL_MS = 60 * 1000;
+  const unitsCache = new Map<
+    string,
+    { units: AthleteUnits | null; fetchedAt: number; ttlMs: number }
+  >();
+
+  async function athleteUnits(target: string): Promise<AthleteUnits | null> {
+    const cached = unitsCache.get(target);
+    if (cached && Date.now() - cached.fetchedAt < cached.ttlMs) {
+      return cached.units;
+    }
+    try {
+      const profile = await intervalsFetch(`/athlete/${enc(target)}`);
+      const units = unitsFromAthleteProfile(profile);
+      unitsCache.set(target, {
+        units,
+        fetchedAt: Date.now(),
+        ttlMs: UNITS_TTL_MS,
+      });
+      return units;
+    } catch (e) {
+      // Companions are decoration: never fail a read over units.
+      log.info(
+        "units/fetch",
+        { targetAthleteId: target },
+        `could not fetch athlete units, using dual-unit companions: ${
+          e instanceof Error ? e.message : String(e)
+        }`,
+      );
+      unitsCache.set(target, {
+        units: null,
+        fetchedAt: Date.now(),
+        ttlMs: UNITS_FAILURE_TTL_MS,
+      });
+      return null;
+    }
+  }
+
+  // Seed the cache from a profile a tool already fetched
+  // (intervals_get_athlete), so later reads skip the extra call.
+  function seedAthleteUnits(target: string, profile: unknown): void {
+    unitsCache.set(target, {
+      units: unitsFromAthleteProfile(profile),
+      fetchedAt: Date.now(),
+      ttlMs: UNITS_TTL_MS,
+    });
+  }
+
   // Workout-JSON path (issue #164): wrap intervalsFetch so upstream
   // failures surface as INTERVALS_HTTP_ERROR with the flow step, event id,
   // and retryability (see toIntervalsError in workout-render.ts).
@@ -784,7 +844,7 @@ export function registerIntervalsTools(
 
   server.tool(
     "intervals_list_activities",
-    "List the athlete's completed activities in a date range (oldest..newest, YYYY-MM-DD); this is the main read for recent training. Raw fields are metric (distance in metres, moving_time/elapsed_time in seconds, average_speed in m/s), with *_text companions (distance_text, moving_time_text, average_pace_text on runs) to quote directly. For planned workouts use intervals_list_events; for one activity in full, intervals_get_activity.",
+    "List the athlete's completed activities in a date range (oldest..newest, YYYY-MM-DD); this is the main read for recent training. Raw fields are metric (distance in metres, moving_time/elapsed_time in seconds, average_speed in m/s), with *_text companions (distance_text, moving_time_text, average_pace_text on runs) in the athlete's chosen units to quote directly. For planned workouts use intervals_list_events; for one activity in full, intervals_get_activity.",
     { ...DateRange, athlete_id: athleteIdField },
     async ({ oldest, newest, athlete_id }) => {
       const target = coachTarget(athlete_id, "intervals_list_activities");
@@ -792,9 +852,11 @@ export function registerIntervalsTools(
         oldest: normalizeIntervalsDateTime(oldest),
         newest: normalizeIntervalsDateTime(newest),
       });
-      const data = await intervalsFetch(`/athlete/${target}/activities?${qs}`,
-      );
-      return ok(addActivitiesFormatted(data));
+      const [data, units] = await Promise.all([
+        intervalsFetch(`/athlete/${target}/activities?${qs}`),
+        athleteUnits(target),
+      ]);
+      return ok(addActivitiesFormatted(data, units));
     },
   );
 
@@ -806,8 +868,11 @@ export function registerIntervalsTools(
     async ({ activityId, athlete_id }) => {
       const target = coachTarget(athlete_id, "intervals_get_activity");
       try {
-        const data = await intervalsFetch(`/activity/${enc(activityId)}`);
-        return ok(addActivitiesFormatted(data));
+        const [data, units] = await Promise.all([
+          intervalsFetch(`/activity/${enc(activityId)}`),
+          athleteUnits(target),
+        ]);
+        return ok(addActivitiesFormatted(data, units));
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         if (!msg.includes("404")) throw e;
@@ -847,9 +912,11 @@ export function registerIntervalsTools(
       const qs = new URLSearchParams();
       if (intervals !== undefined) qs.set("intervals", String(intervals));
       const suffix = qs.toString() ? `?${qs}` : "";
-      const data = await intervalsFetch(`/athlete/${target}/activities/${enc(ids)}${suffix}`,
-      );
-      return ok(addActivitiesFormatted(data));
+      const [data, units] = await Promise.all([
+        intervalsFetch(`/athlete/${target}/activities/${enc(ids)}${suffix}`),
+        athleteUnits(target),
+      ]);
+      return ok(addActivitiesFormatted(data, units));
     },
   );
 
@@ -895,9 +962,11 @@ export function registerIntervalsTools(
       const qs = new URLSearchParams();
       qs.set("q", q);
       if (limit !== undefined) qs.set("limit", String(limit));
-      const data = await intervalsFetch(`/athlete/${target}/activities/search-full?${qs}`,
-      );
-      return ok(addActivitiesFormatted(data));
+      const [data, units] = await Promise.all([
+        intervalsFetch(`/athlete/${target}/activities/search-full?${qs}`),
+        athleteUnits(target),
+      ]);
+      return ok(addActivitiesFormatted(data, units));
     },
   );
 
@@ -1632,7 +1701,7 @@ export function registerIntervalsTools(
 
   server.tool(
     "intervals_get_wellness",
-    "Wellness entries (HRV, resting HR, sleep, weight, soreness, etc.) for a date range, one row per day keyed by date. Days with nothing entered or synced still appear with fitness/fatigue (ctl/atl) but no wellness fields, so check field presence before averaging. Weight is kg with a weight_text companion; sleepSecs has sleep_text.",
+    "Wellness entries (HRV, resting HR, sleep, weight, soreness, etc.) for a date range, one row per day keyed by date. Days with nothing entered or synced still appear with fitness/fatigue (ctl/atl) but no wellness fields, so check field presence before averaging. Weight is kg with a weight_text companion in the athlete's chosen unit; sleepSecs has sleep_text.",
     { ...DateRange, athlete_id: athleteIdField },
     async ({ oldest, newest, athlete_id }) => {
       const target = coachTarget(athlete_id, "intervals_get_wellness");
@@ -1642,9 +1711,11 @@ export function registerIntervalsTools(
         oldest: normalizeIntervalsDate(oldest),
         newest: normalizeIntervalsDate(newest),
       });
-      const data = await intervalsFetch(`/athlete/${target}/wellness?${qs}`,
-      );
-      return ok(addWellnessFormatted(data));
+      const [data, units] = await Promise.all([
+        intervalsFetch(`/athlete/${target}/wellness?${qs}`),
+        athleteUnits(target),
+      ]);
+      return ok(addWellnessFormatted(data, units));
     },
   );
 
@@ -1654,9 +1725,11 @@ export function registerIntervalsTools(
     { date: z.string().describe("YYYY-MM-DD") , athlete_id: athleteIdField},
     async ({ date, athlete_id }) => {
       const target = coachTarget(athlete_id, "intervals_get_wellness_for_date");
-      const data = await intervalsFetch(`/athlete/${target}/wellness/${enc(date)}`,
-      );
-      return ok(addWellnessFormatted(data));
+      const [data, units] = await Promise.all([
+        intervalsFetch(`/athlete/${target}/wellness/${enc(date)}`),
+        athleteUnits(target),
+      ]);
+      return ok(addWellnessFormatted(data, units));
     },
   );
 
@@ -3754,13 +3827,14 @@ export function registerIntervalsTools(
 
   server.tool(
     "intervals_get_athlete",
-    "Get an athlete's profile/configuration object, including sportSettings (FTP, LTHR, zones, threshold_pace in m/s with a threshold_pace_text companion) and units preferences. Pass athlete_id to read a coached or followed athlete instead of yourself; omit it to read your own profile. Read this before prescribing targets so zones and thresholds come from settings, not memory.",
+    "Get an athlete's profile/configuration object, including sportSettings (FTP, LTHR, zones, threshold_pace in m/s with a threshold_pace_text companion in the athlete's chosen units) and units preferences. Pass athlete_id to read a coached or followed athlete instead of yourself; omit it to read your own profile. Read this before prescribing targets so zones and thresholds come from settings, not memory.",
     {
       athlete_id: athleteIdField,
     },
     async ({ athlete_id }) => {
       const target = coachTarget(athlete_id, "intervals_get_athlete");
       const data = await intervalsFetch(`/athlete/${enc(target)}`);
+      seedAthleteUnits(target, data);
       return ok(addAthleteFormatted(data));
     },
   );
