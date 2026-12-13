@@ -460,6 +460,34 @@ export const sportSettingsFields = {
     .nullable()
     .optional()
     .describe("Threshold pace."),
+  // Load-model enums, probed on the staging dummy Dec 13, 2026.
+  // Invalid values (e.g. hr_load_type "NONE") fail upstream as an
+  // opaque 400 "JSON parse error", so they are enforced here.
+  hr_load_type: z
+    .enum(["HRSS", "HR_ZONES", "AVG_HR"])
+    .nullable()
+    .optional()
+    .describe(
+      "HR training-load model: HRSS (normalised TRIMP), HR_ZONES " +
+        "(time in HR zones), AVG_HR (average HR). Null disables; " +
+        "there is no NONE value.",
+    ),
+  pace_load_type: z
+    .enum(["RUN", "SWIM"])
+    .nullable()
+    .optional()
+    .describe(
+      "Pace training-load model: RUN or SWIM (confirmed values). " +
+        "Null disables.",
+    ),
+  power_load_type: z
+    .string()
+    .nullable()
+    .optional()
+    .describe(
+      "Power training-load model. Intervals accepts free-form " +
+        "values here (probed Dec 13, 2026); normally null.",
+    ),
 };
 
 // Common wellness fields, as enumerated by intervals_log_wellness.

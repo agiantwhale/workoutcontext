@@ -7,7 +7,9 @@ import {
   formatDistance,
   formatDuration,
   formatPace,
+  formatSwimPace,
   formatWeightKg,
+  unitsFromAthleteProfile,
 } from "../src/formatted-fields.ts";
 
 test("formatDuration renders h:mm:ss and m:ss", () => {
@@ -83,4 +85,94 @@ test("athlete threshold pace text, swim per 100m", () => {
   assert.equal(athlete.sportSettings[0].threshold_pace_text, "6:28 /mi (4:01 /km)");
   assert.equal(athlete.sportSettings[1].threshold_pace_text, "2:00 /100m");
   assert.equal(athlete.sportSettings[2].threshold_pace_text, undefined);
+});
+
+const IMPERIAL = unitsFromAthleteProfile({
+  measurement_preference: "feet",
+  weight_pref_lb: true,
+  sportSettings: [
+    { types: ["Run"], pace_units: "MINS_MILE" },
+    { types: ["Swim"], pace_units: "SECS_100M" },
+  ],
+});
+const METRIC = unitsFromAthleteProfile({
+  measurement_preference: "metres",
+  weight_pref_lb: false,
+  sportSettings: [
+    { types: ["Run"], pace_units: "MINS_KM" },
+    { types: ["Swim"], pace_units: "SECS_100M" },
+  ],
+});
+
+test("unitsFromAthleteProfile reads imperial and metric preferences", () => {
+  assert.deepEqual(IMPERIAL, {
+    distance: "mi",
+    weight: "lb",
+    pace: "mi",
+    swimPace: "100m",
+  });
+  assert.deepEqual(METRIC, {
+    distance: "km",
+    weight: "kg",
+    pace: "km",
+    swimPace: "100m",
+  });
+  assert.equal(unitsFromAthleteProfile(null), null);
+  assert.equal(unitsFromAthleteProfile({}), null);
+  assert.equal(unitsFromAthleteProfile({ measurement_preference: "?" }), null);
+});
+
+test("companions render single-unit in the athlete's chosen units", () => {
+  assert.equal(formatDistance(15760.17, IMPERIAL), "9.79 mi");
+  assert.equal(formatDistance(15760.17, METRIC), "15.76 km");
+  assert.equal(formatPace(2.891, IMPERIAL), "9:17 /mi");
+  assert.equal(formatPace(2.891, METRIC), "5:46 /km");
+  assert.equal(formatWeightKg(61.2, IMPERIAL), "134.9 lb");
+  assert.equal(formatWeightKg(61.2, METRIC), "61.2 kg");
+  assert.equal(formatSwimPace(0.8333333, IMPERIAL), "2:00 /100m");
+  assert.equal(
+    formatSwimPace(0.8333333, { ...IMPERIAL!, swimPace: "100y" }),
+    "1:50 /100y",
+  );
+});
+
+test("unknown units fall back to dual-unit companions", () => {
+  assert.equal(formatDistance(15760.17, null), "9.79 mi (15.76 km)");
+  assert.equal(formatPace(2.891, null), "9:17 /mi (5:46 /km)");
+  assert.equal(formatWeightKg(61.2, null), "61.2 kg (134.9 lb)");
+  const partial = unitsFromAthleteProfile({ weight_pref_lb: true });
+  assert.equal(formatWeightKg(61.2, partial), "134.9 lb");
+  assert.equal(formatDistance(15760.17, partial), "9.79 mi (15.76 km)");
+});
+
+test("activity/wellness/athlete companions honor units end to end", () => {
+  const run = {
+    type: "Run",
+    distance: 15760.17,
+    moving_time: 5433,
+    average_speed: 2.891,
+  };
+  const out = addActivitiesFormatted([run], METRIC) as Array<
+    Record<string, unknown>
+  >;
+  assert.equal(out[0].distance_text, "15.76 km");
+  assert.equal(out[0].average_pace_text, "5:46 /km");
+  assert.equal(out[0].moving_time_text, "1:30:33");
+  const rows = addWellnessFormatted(
+    [{ id: "2026-12-01", weight: 61.2, sleepSecs: 27120 }],
+    IMPERIAL,
+  ) as Array<Record<string, unknown>>;
+  assert.equal(rows[0].weight_text, "134.9 lb");
+  const athlete = addAthleteFormatted({
+    measurement_preference: "feet",
+    weight_pref_lb: true,
+    weight: 61.2,
+    sportSettings: [
+      { types: ["Run"], pace_units: "MINS_MILE", threshold_pace: 4.1478 },
+      { types: ["Swim"], pace_units: "SECS_100Y", threshold_pace: 0.8333333 },
+    ],
+  }) as { weight_text?: string; sportSettings: Array<Record<string, unknown>> };
+  assert.equal(athlete.weight_text, "134.9 lb");
+  assert.equal(athlete.sportSettings[0].threshold_pace_text, "6:28 /mi");
+  assert.equal(athlete.sportSettings[1].threshold_pace_text, "1:50 /100y");
 });
