@@ -211,7 +211,7 @@ export function registerHevyTools(
 
   server.tool(
     "hevy_get_workout",
-    "Fetch a single Hevy workout by id.",
+    "Fetch a single logged Hevy workout by id, with exercises, sets, weights (kg), reps and per-set RPE where recorded. This is a completed session; the reusable template it may have come from is a routine (hevy_get_routine). Hevy exposes no heart-rate data.",
     { workoutId: z.string().min(1) },
     async ({ workoutId }) =>
       ok(await hevyFetch(`/workouts/${encodeURIComponent(workoutId)}`)),
@@ -258,7 +258,7 @@ export function registerHevyTools(
   // === Routines ===
   server.tool(
     "hevy_list_routines",
-    "List the authenticated user's saved routines (paginated).",
+    "List the authenticated user's saved routines (workout templates), paginated. A routine is the prescription — exercises, target sets/reps or rep ranges, rest — not a logged session; logged sessions are workouts (hevy_list_workouts). Fetch one in full with hevy_get_routine.",
     PageShape,
     async ({ page, pageSize }) =>
       ok(await hevyFetch(`/routines?page=${page}&pageSize=${pageSize}`)),
