@@ -94,8 +94,9 @@ export const activityBodyFields = {
     .nullable()
     .optional()
     .describe(
-      'Shoe/gear: {"id": "<gear id>"} — get ids from ' +
-        "intervals_list_gear. There is no flat gear_id field.",
+      'Shoe/gear: {"id": "<gear id>"} — get numeric ids from ' +
+        'intervals_list_gear (not Strava g-prefixed ids). {"id": ""} ' +
+        "clears the gear. There is no flat gear_id field.",
     ),
   name: z.string().nullable().optional().describe("Activity name."),
   description: z

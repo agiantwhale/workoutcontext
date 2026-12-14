@@ -63,3 +63,22 @@ test("gear check passes when there is no gear id to check", () => {
   // null gear (clearing the shoe) has no id to check.
   assert.equal(findUnknownGearId({ gear: null }, list), null);
 });
+
+test("empty gear id passes as clear-gear intent", () => {
+  assert.equal(findUnknownGearId({ gear: { id: "" } }, [{ id: "76171" }]), null);
+});
+
+test("Strava-style gear id gets a hint", () => {
+  const err = findUnknownGearId({ gear: { id: "g35061301" } }, [{ id: "76171" }]);
+  assert.ok(err);
+  assert.match(err, /looks like a Strava gear id/);
+  assert.match(err, /numeric/);
+  assert.match(err, /clear gear/);
+});
+
+test("non-numeric gear id gets numeric hint, numeric unknown does not", () => {
+  const err = findUnknownGearId({ gear: { id: "abc" } }, [{ id: "76171" }]);
+  assert.ok(err); assert.match(err, /numeric/);
+  const err2 = findUnknownGearId({ gear: { id: "99999" } }, [{ id: "76171" }]);
+  assert.ok(err2); assert.doesNotMatch(err2, /Strava/);
+});
