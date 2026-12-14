@@ -8,6 +8,8 @@ import {
   deriveLapLabelSpec,
   extractStreams,
   isAlreadyLabeled,
+  sanitizeLaps,
+  specOverlaps,
   verifySpec,
   type DetectedInterval,
   type LabelSpecEntry,
@@ -842,10 +844,17 @@ test("lap derivation: trailing laps after a work step become a new recovery inte
   assert.ok(r.warnings.some((w) => w.includes("labeled as a recovery interval")));
 });
 
-test("lap derivation: fewer laps than plan steps warns and labels only the laps present", () => {
+test("lap derivation: one fewer lap than plan steps warns and labels only the laps present", () => {
+  // 4 laps vs 5 steps is inside the ±1 count gate; 3 vs 5 aborts
+  // (count_mismatch, covered below).
   const r = deriveLap(
     thresholdPlan,
-    [iv(0, 600, 200, "RECOVERY"), iv(600, 1800, 250), iv(1800, 2100, 200, "RECOVERY")],
+    [
+      iv(0, 600, 200, "RECOVERY"),
+      iv(600, 1800, 250),
+      iv(1800, 2100, 200, "RECOVERY"),
+      iv(2100, 3300, 250),
+    ],
     { streams: makeStreams(3900, thresholdWattsAt), movingTime: 3900 },
   );
   assert.equal(r.status, "ok");
@@ -854,6 +863,7 @@ test("lap derivation: fewer laps than plan steps warns and labels only the laps 
     ["RECOVERY", "Warmup"],
     ["WORK", "Rep 1"],
     ["RECOVERY", "Rest 1"],
+    ["WORK", "Rep 2"],
   ]);
   assert.ok(r.warnings.some((w) => w.includes("not reached")));
 });
@@ -879,4 +889,160 @@ test("lap derivation: the [0-0] artifact is dropped, not matched", () => {
   assert.equal(r.spec.length, 5);
   assert.equal(r.spec[0].start_index, 0);
   assert.equal(r.spec[0].end_index, 600);
+});
+
+// --- Overlap sanitization (Dec 14, 2026 prod 422) ---------------------------
+
+test("sanitizeLaps: contained lap dropped (prod shape (0,149)+(137,143))", () => {
+  const warnings: string[] = [];
+  const kept = sanitizeLaps(
+    [
+      { start: 0, end: 149 },
+      { start: 137, end: 143 },
+      { start: 149, end: 300 },
+    ],
+    warnings,
+  );
+  assert.deepEqual(kept, [
+    { start: 0, end: 149 },
+    { start: 149, end: 300 },
+  ]);
+  assert.ok(warnings.some((w) => w.includes("contained")));
+});
+
+test("sanitizeLaps: partial overlap clipped to previous end", () => {
+  const warnings: string[] = [];
+  const kept = sanitizeLaps(
+    [
+      { start: 0, end: 100 },
+      { start: 90, end: 180 },
+    ],
+    warnings,
+  );
+  assert.deepEqual(kept, [
+    { start: 0, end: 100 },
+    { start: 100, end: 180 },
+  ]);
+  assert.ok(warnings.some((w) => w.includes("clipped")));
+});
+
+test("sanitizeLaps: clip-to-degenerate lap dropped", () => {
+  const warnings: string[] = [];
+  const kept = sanitizeLaps(
+    [
+      { start: 0, end: 100 },
+      { start: 50, end: 100 },
+    ],
+    warnings,
+  );
+  assert.deepEqual(kept, [{ start: 0, end: 100 }]);
+});
+
+test("sanitizeLaps: normal non-overlapping sequence unchanged, no warnings", () => {
+  const warnings: string[] = [];
+  const input = [
+    { start: 0, end: 600 },
+    { start: 600, end: 1800 },
+    { start: 1800, end: 2100 },
+  ];
+  assert.deepEqual(sanitizeLaps(input, warnings), input);
+  assert.deepEqual(warnings, []);
+});
+
+test("lap derivation: unsorted overlapping laps sanitize before matching", () => {
+  const r = deriveLap(
+    thresholdPlan,
+    [
+      iv(600, 1800, 250),
+      iv(0, 600, 200, "RECOVERY"),
+      iv(500, 550, 200, "RECOVERY"),
+      iv(1800, 2100, 200, "RECOVERY"),
+      iv(2100, 3300, 250),
+      iv(3300, 3900, 200, "RECOVERY"),
+    ],
+    { streams: makeStreams(3900, thresholdWattsAt), movingTime: 3900 },
+  );
+  assert.equal(r.status, "ok");
+  if (r.status !== "ok") return;
+  assert.equal(specOverlaps(r.spec), false);
+  assert.deepEqual(
+    r.spec.map((e) => [e.start_index, e.end_index]),
+    [
+      [0, 600],
+      [600, 1800],
+      [1800, 2100],
+      [2100, 3300],
+      [3300, 3901],
+    ],
+  );
+  assert.ok(r.warnings.some((w) => w.includes("contained")));
+});
+
+test("specOverlaps: detects overlap, accepts abutting", () => {
+  const entry = (s: number, e: number): LabelSpecEntry => ({
+    start_index: s,
+    end_index: e,
+    type: "WORK",
+    label: "x",
+  });
+  assert.equal(specOverlaps([entry(0, 149), entry(137, 143)]), true);
+  assert.equal(specOverlaps([entry(0, 149), entry(149, 300)]), false);
+  assert.equal(specOverlaps([]), false);
+});
+
+// --- Count gate (±1, Dec 15, 2026) ------------------------------------------
+// thresholdPlan has 5 steps. Laps are 600s blocks; streams cover 4200s.
+
+function lapBlocks(n: number): DetectedInterval[] {
+  return Array.from({ length: n }, (_, i) =>
+    iv(i * 600, (i + 1) * 600, 200, i % 2 ? "WORK" : "RECOVERY"),
+  );
+}
+
+test("count gate: exact match, +1 and -1 proceed", () => {
+  for (const n of [5, 6, 4]) {
+    const r = deriveLap(thresholdPlan, lapBlocks(n), {
+      streams: makeStreams(4200, thresholdWattsAt),
+      movingTime: 4200,
+    });
+    assert.equal(r.status, "ok", `${n} laps vs 5 steps`);
+  }
+});
+
+test("count gate: +2 and -2 abort with count_mismatch and both counts", () => {
+  for (const n of [7, 3]) {
+    const r = deriveLap(thresholdPlan, lapBlocks(n), {
+      streams: makeStreams(4200, thresholdWattsAt),
+      movingTime: 4200,
+    });
+    assert.equal(r.status, "aborted", `${n} laps vs 5 steps`);
+    if (r.status !== "aborted") return;
+    assert.equal(r.reason, "count_mismatch");
+    assert.equal(r.detail.plan_steps, 5);
+    assert.equal(r.detail.detected_intervals, n);
+    assert.equal(r.detail.tolerance, 1);
+  }
+});
+
+test("count gate: compared post-sanitize (prod shape (0,149)+(137,143) counts as 1)", () => {
+  // easyPlan has 1 step; raw detected = 2 (would be +1, still inside
+  // tolerance), sanitized = 1 (exact). Use a 1-step plan with the prod
+  // shape plus two more contained laps: raw 4 vs 1 step would abort,
+  // sanitized 1 vs 1 proceeds — proving the post-sanitize comparison.
+  const r = deriveLap(
+    easyPlan,
+    [iv(0, 149, 200, "RECOVERY"), iv(137, 143, 200), iv(10, 20, 200), iv(30, 40, 200)],
+    { streams: makeStreams(200, () => 200), movingTime: 200 },
+  );
+  assert.equal(r.status, "ok");
+  if (r.status !== "ok") return;
+  assert.ok(r.warnings.some((w) => w.includes("contained")));
+});
+
+test("count gate: window-based path has no detected laps and is ungated", () => {
+  const r = derive(thresholdPlan, {
+    streams: makeStreams(3900, thresholdWattsAt),
+    movingTime: 3900,
+  });
+  assert.equal(r.status, "ok");
 });

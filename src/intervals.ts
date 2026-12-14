@@ -31,6 +31,7 @@ import {
   deriveLapLabelSpec,
   extractStreams,
   isAlreadyLabeled,
+  specOverlaps,
   verifySpec,
 } from "./activity-labeler.js";
 import {
@@ -547,6 +548,27 @@ export async function runLabelActivityFromPlan(
       detail: derivation.detail,
       spec: [],
       verification: null,
+    };
+  }
+  // 4b. Pre-write guard: Intervals 422s overlapping intervals. The lap
+  // derivation sanitizes overlaps away, so this should never fire — if
+  // it does, abort cleanly (the fan-out logs the result at info level)
+  // instead of sending a doomed write that pages as a fan-out failure
+  // and retries on every ACTIVITY_UPDATED.
+  if (specOverlaps(derivation.spec)) {
+    return {
+      ...base,
+      eventId,
+      status: "aborted",
+      reason: "overlapping_spec",
+      detail: {
+        message:
+          "Derived label spec contains overlapping intervals; not written.",
+        spec: derivation.spec,
+      },
+      spec: [],
+      verification: null,
+      warnings: derivation.warnings,
     };
   }
   // 5. Idempotency: skip when the spec already holds.
@@ -1356,7 +1378,7 @@ export function registerIntervalsTools(
   );
   server.tool(
     "intervals_label_activity_from_plan",
-    "Label an activity's intervals from its linked planned workout, respecting the watch's laps. The activity's detected intervals (the laps the watch recorded — a lap press ends the current interval) are the structure: each lap gets the (type, label) of the plan step in the same position — the Nth lap is the Nth plan step — from the stored structured workout JSON. Time past the plan is always recovery — merged into the final recovery interval when the last plan step is recovery, otherwise a new recovery interval. When the activity has no detected intervals, the spec is built from the plan instead; unresolvable plans abort without writing.",
+    "Label an activity's intervals from its linked planned workout, respecting the watch's laps. The activity's detected intervals (the laps the watch recorded — a lap press ends the current interval) are the structure: each lap gets the (type, label) of the plan step in the same position — the Nth lap is the Nth plan step — from the stored structured workout JSON. Time past the plan is always recovery — merged into the final recovery interval when the last plan step is recovery, otherwise a new recovery interval. When the activity has no detected intervals, the spec is built from the plan instead; unresolvable plans abort without writing. Labeling only runs when the detected interval count matches the plan step count within ±1 (reason count_mismatch otherwise) — ordinal matching is not trustworthy beyond that.",
     { activityId: z.string().min(1) , athlete_id: athleteIdField},
     async ({ activityId, athlete_id }) => {
       const target = coachTarget(athlete_id, "intervals_label_activity_from_plan");

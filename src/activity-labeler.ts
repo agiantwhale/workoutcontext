@@ -52,7 +52,7 @@ export type LabelDerivation =
     }
   | {
       status: "aborted";
-      reason: "sparse_streams" | "alignment_mismatch";
+      reason: "sparse_streams" | "alignment_mismatch" | "count_mismatch";
       detail: Record<string, unknown>;
     };
 
@@ -596,6 +596,59 @@ export function deriveLabelSpec(input: DeriveInput): LabelDerivation {
 // plan step was work.)
 // ---------------------------------------------------------------------------
 
+// Normalize detected laps into a non-overlapping sequence. Devices emit
+// nested/overlapping laps (auto-lap + manual lap, structured steps +
+// auto-lap, pause/resume artifacts) and Intervals rejects any spec with
+// overlapping intervals (422 "Intervals may not overlap") — Dec 14, 2026
+// prod: laps (0, 149) and (137, 143) re-failed on every ACTIVITY_UPDATED
+// because the labeled tag only sets on success. Walk sorted laps keeping
+// a non-overlapping sequence: drop a lap fully contained in the previous
+// kept one; clip a lap that starts before the previous kept one ends
+// (trim its start; drop it if that leaves it degenerate). The normal
+// non-overlapping sequence passes through unchanged.
+export function sanitizeLaps(
+  laps: Array<{ start: number; end: number }>,
+  warnings: string[],
+): Array<{ start: number; end: number }> {
+  const kept: Array<{ start: number; end: number }> = [];
+  for (const lap of laps) {
+    const prev = kept[kept.length - 1];
+    if (!prev || lap.start >= prev.end) {
+      kept.push({ ...lap });
+      continue;
+    }
+    if (lap.end <= prev.end) {
+      warnings.push(
+        `Detected lap (${lap.start}, ${lap.end}) is contained in the previous lap (${prev.start}, ${prev.end}) — dropped.`,
+      );
+      continue;
+    }
+    const clipped = { start: prev.end, end: lap.end };
+    if (clipped.end <= clipped.start) {
+      warnings.push(
+        `Detected lap (${lap.start}, ${lap.end}) overlaps the previous lap (${prev.start}, ${prev.end}) entirely — dropped.`,
+      );
+      continue;
+    }
+    warnings.push(
+      `Detected lap (${lap.start}, ${lap.end}) overlaps the previous lap (${prev.start}, ${prev.end}) — clipped to (${clipped.start}, ${clipped.end}).`,
+    );
+    kept.push(clipped);
+  }
+  return kept;
+}
+
+// True when a spec is a non-overlapping sequence (sorted by start, each
+// entry starting at or after the previous entry's end). Pre-write guard:
+// Intervals 422s overlapping intervals, so a spec that fails this must
+// abort cleanly instead of sending a doomed write.
+export function specOverlaps(spec: LabelSpecEntry[]): boolean {
+  for (let i = 1; i < spec.length; i++) {
+    if (spec[i].start_index < spec[i - 1].end_index) return true;
+  }
+  return false;
+}
+
 export interface LapDeriveInput extends DeriveInput {
   // The activity's detected intervals (the watch's laps). The plan
   // supplies only (type, label) per interval.
@@ -632,15 +685,20 @@ export function deriveLapLabelSpec(input: LapDeriveInput): LabelDerivation {
   const activityEndIndex = time.length;
 
   // Sanitize the detected intervals: numeric bounds, non-degenerate,
-  // sorted by start. The [0-0] artifact the server sometimes stores is
-  // dropped, not matched.
-  const laps = detected
-    .map((iv) => ({ start: num(iv.start_index), end: num(iv.end_index) }))
-    .filter(
-      (iv): iv is { start: number; end: number } =>
-        iv.start !== null && iv.end !== null && iv.end > iv.start,
-    )
-    .sort((a, b) => a.start - b.start);
+  // sorted by start, non-overlapping (contained laps dropped, partial
+  // overlaps clipped — see sanitizeLaps). The [0-0] artifact the server
+  // sometimes stores is dropped, not matched.
+  const warnings: string[] = [];
+  const laps = sanitizeLaps(
+    detected
+      .map((iv) => ({ start: num(iv.start_index), end: num(iv.end_index) }))
+      .filter(
+        (iv): iv is { start: number; end: number } =>
+          iv.start !== null && iv.end !== null && iv.end > iv.start,
+      )
+      .sort((a, b) => a.start - b.start),
+    warnings,
+  );
   if (laps.length === 0) {
     return {
       status: "aborted",
@@ -652,7 +710,33 @@ export function deriveLapLabelSpec(input: LapDeriveInput): LabelDerivation {
     };
   }
 
-  const warnings: string[] = [];
+  // Count gate (Jae, Dec 15, 2026): ordinal lap→step matching is only
+  // trustworthy when the counts align. A mismatch beyond ±1 (auto-lap
+  // overlays, extra/missing lap presses) means labels would land on the
+  // wrong intervals — abort cleanly instead of writing wrong labels.
+  // ±1 absorbs the common cases: one trailing lap past the plan, or the
+  // final step not reached. Compared post-sanitize — contained-lap drops
+  // move the count toward the plan, and the sanitized sequence is what
+  // would be labeled. No marker is set on abort: if the athlete edits
+  // laps, a later ACTIVITY_UPDATED re-runs and may now match.
+  if (Math.abs(laps.length - steps.length) > 1) {
+    return {
+      status: "aborted",
+      reason: "count_mismatch",
+      detail: {
+        message:
+          `The activity has ${laps.length} detected intervals for ` +
+          `${steps.length} plan steps — outside the ±1 tolerance, so ` +
+          `ordinal lap-to-step matching is not trustworthy. Not labeled.`,
+        plan_steps: steps.length,
+        detected_intervals: laps.length,
+        raw_detected_intervals: detected.length,
+        tolerance: 1,
+        warnings,
+      },
+    };
+  }
+
   if (laps.length < steps.length) {
     const missing = steps.length - laps.length;
     warnings.push(
