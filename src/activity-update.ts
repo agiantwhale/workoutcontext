@@ -39,7 +39,7 @@ export function findUnknownGearId(
   const id = (gear as Record<string, unknown>).id;
   if (id === undefined || id === null) return null;
   // Empty string = clear the gear. Pass through for Intervals to clear.
-  if (id === "") return null;
+  if (id === "" || id === "0") return null;
   // Fail open when the list is missing or malformed: the PUT goes ahead
   // and Intervals decides.
   if (!Array.isArray(gearList)) return null;
