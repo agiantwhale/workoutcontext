@@ -76,3 +76,15 @@ export function ok(data: unknown) {
     ],
   };
 }
+
+// Raw-text result: the upstream body is already JSON text, so embed it
+// verbatim instead of parse → transform → stringify. For huge payloads
+// (intervals_list_folders include_children, 32 MB Dec 13, 2026) that
+// round-trip is what multiplied memory and reset the isolate. Note the
+// raw path skips ok()'s null-stripping — the body is exactly as upstream
+// sent it. Empty body becomes "null" so the content stays valid JSON.
+export function okRaw(text: string) {
+  return {
+    content: [{ type: "text" as const, text: text || "null" }],
+  };
+}
