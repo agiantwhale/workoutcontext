@@ -90,7 +90,7 @@ export const sportTypeValues = [
 // live in manualActivityCreateFields instead of this shared set.
 export const activityBodyFields = {
   gear: z
-    .object({ id: z.string() })
+    .object({ id: z.string().nullable() })
     .nullable()
     .optional()
     .describe(
