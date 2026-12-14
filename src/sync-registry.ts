@@ -95,6 +95,8 @@ export const SYNCS: readonly SyncDescriptor[] = [
     contentLabel: "Auto-label activity intervals",
     notes: [
       "Labels the intervals already on a paired activity (upload or watch laps) from its linked plan workout.",
+      "Only runs when the activity's interval count matches the planned workout's steps (±1); otherwise it skips rather than mislabel.",
+      "For best results, turn off auto-lap on your watch and interval auto-detection in Intervals.icu so laps match the workout steps.",
     ],
   },
 ] as const;
