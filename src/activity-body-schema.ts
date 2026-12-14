@@ -90,13 +90,13 @@ export const sportTypeValues = [
 // live in manualActivityCreateFields instead of this shared set.
 export const activityBodyFields = {
   gear: z
-    .object({ id: z.string().nullable() })
+    .object({ id: z.string() })
     .nullable()
     .optional()
     .describe(
       'Shoe/gear: {"id": "<gear id>"} — get numeric ids from ' +
-        'intervals_list_gear (not Strava g-prefixed ids). {"id": ""} ' +
-        "clears the gear. There is no flat gear_id field.",
+        "intervals_list_gear (not Strava g-prefixed ids). Gear cannot " +
+        "be cleared via the API. There is no flat gear_id field.",
     ),
   name: z.string().nullable().optional().describe("Activity name."),
   description: z

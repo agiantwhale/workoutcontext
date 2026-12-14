@@ -11,10 +11,12 @@
 //    fetches the list once via GET /athlete/{id}/gear before the PUT and
 //    passes it here, so this check stays pure. A missing/unreadable list
 //    fails open (returns null) and the PUT goes ahead for Intervals to
-//    decide. An empty-string id is clear-gear intent and passes through
-//    untouched (Intervals treats `gear: {id: ""}` as clearing; `gear:
-//    null` is a PUT-null no-op, verified on the staging dummy Dec 15,
-//    2026). A `g<digits>` id is a Strava-style gear id and gets a hint.
+//    decide. An empty-string id is clear-gear intent, but Intervals has
+//    no clear shape: `gear: null` and `gear: {id: null}` are PUT-null
+//    no-ops, `gear: {id: ""}` and `{id: "0"}` 422 "Gear not found"
+//    (all verified on the staging dummy Dec 15, 2026) — so it is
+//    rejected with that explanation. A `g<digits>` id is a Strava-style
+//    gear id and gets a hint.
 
 export function findActivityUpdateBodyError(
   body: Record<string, unknown>,
@@ -38,8 +40,13 @@ export function findUnknownGearId(
   }
   const id = (gear as Record<string, unknown>).id;
   if (id === undefined || id === null) return null;
-  // Empty string = clear the gear. Pass through for Intervals to clear.
-  if (id === "" || id === "0") return null;
+  if (id === "") {
+    return (
+      "empty gear id: Intervals' API cannot clear gear from an activity " +
+      "(gear: null is a no-op upstream) — remove it on the Intervals.icu " +
+      "website, or assign a different gear id from intervals_list_gear."
+    );
+  }
   // Fail open when the list is missing or malformed: the PUT goes ahead
   // and Intervals decides.
   if (!Array.isArray(gearList)) return null;
@@ -56,8 +63,7 @@ export function findUnknownGearId(
         : "";
     return (
       `gear id "${String(id)}" is not in the athlete's gear list — ` +
-      `use an id from intervals_list_gear.${hint} ` +
-      'To clear gear instead, pass body {"gear": {"id": ""}}.'
+      `use an id from intervals_list_gear.${hint}`
     );
   }
   return null;
