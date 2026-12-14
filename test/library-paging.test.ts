@@ -56,3 +56,50 @@ test("non-array input passes through unchanged", () => {
   assert.equal(applyLibraryCap(null), null);
   assert.deepEqual(applyLibraryCap([]), []);
 });
+
+import { slimFolder, slimFolders } from "../src/library-paging.ts";
+
+const planFolder = {
+  id: 42,
+  name: "Marathon Plan",
+  type: "PLAN",
+  num_workouts: 3,
+  duration_weeks: 12,
+  children: [
+    { id: 43, name: "Week 1", workouts: [{ id: 1, description: "- 60m Z1" }] },
+    { id: 44, name: "Week 2", workouts: [{ id: 2 }, { id: 3 }] },
+  ],
+  workouts: [{ id: 1 }, { id: 2 }, { id: 3 }],
+};
+
+test("slimFolder strips embedded arrays, adds counts, keeps scalars", () => {
+  const slim = slimFolder(planFolder) as Record<string, unknown>;
+  assert.equal(slim.id, 42);
+  assert.equal(slim.name, "Marathon Plan");
+  assert.equal(slim.type, "PLAN");
+  assert.equal(slim.num_workouts, 3);
+  assert.equal(slim.duration_weeks, 12);
+  assert.equal(slim.children, undefined);
+  assert.equal(slim.workouts, undefined);
+  assert.equal(slim.children_count, 2);
+  assert.equal(slim.workouts_count, 3);
+  // Original untouched (opt-in path returns it as fetched).
+  assert.equal(planFolder.children.length, 2);
+});
+
+test("slimFolder leaves empty/absent arrays and non-objects alone", () => {
+  const empty = slimFolder({ id: 1, children: [] }) as Record<string, unknown>;
+  assert.equal(empty.children, undefined);
+  assert.equal(empty.children_count, 0);
+  assert.deepEqual(slimFolder({ id: 2, name: "x" }), { id: 2, name: "x" });
+  assert.equal(slimFolder(null), null);
+  assert.equal(slimFolder("nope"), "nope");
+});
+
+test("slimFolders maps arrays, passes non-arrays through", () => {
+  const out = slimFolders([planFolder, { id: 7 }]) as Array<Record<string, unknown>>;
+  assert.equal(out[0].children_count, 2);
+  assert.deepEqual(out[1], { id: 7 });
+  const obj = { error: "nope" };
+  assert.equal(slimFolders(obj), obj);
+});

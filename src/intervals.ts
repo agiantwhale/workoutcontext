@@ -114,7 +114,7 @@ import type {
   HevySyncResult,
 } from "./hevy-intervals-sync.js";
 import { normalizeIntervalsDate, normalizeIntervalsDateTime } from "./intervals-datetime.js";
-import { applyLibraryCap } from "./library-paging.js";
+import { applyLibraryCap, slimFolders } from "./library-paging.js";
 import { clampedEndIndexFromError } from "./interval-stats-clamp.js";
 import {
   DEFAULT_STREAM_MAX_POINTS,
@@ -3534,19 +3534,26 @@ export function registerIntervalsTools(
 
   server.tool(
     "intervals_list_folders",
-    "List workout folders for the athlete. Returns at most `limit` folders (default 100, max 500).",
+    "List workout folders for the athlete (id, name, type, num_workouts). Embedded contents are stripped by default — each folder carries children_count/workouts_count instead of the nested arrays; fetch a folder's workouts with intervals_list_library_workouts + folder_id. Returns at most `limit` folders (default 100, max 500).",
     {
       limit: z
         .number()
         .int()
         .optional()
         .describe("Max folders to return (default 100, max 500)."),
+      include_children: z
+        .boolean()
+        .optional()
+        .describe(
+          "Include each folder's embedded children/workouts arrays. Default false: plan folders embed their full contents and the response can reach tens of MB. Only opt in when the nested contents are genuinely needed.",
+        ),
       athlete_id: athleteIdField,
     },
-    async ({ limit, athlete_id }) => {
+    async ({ limit, include_children, athlete_id }) => {
       const target = coachTarget(athlete_id, "intervals_list_folders");
       const data = await intervalsFetch(`/athlete/${target}/folders`);
-      return ok(applyLibraryCap(data, { limit }));
+      const capped = applyLibraryCap(data, { limit });
+      return ok(include_children ? capped : slimFolders(capped));
     },
   );
 
