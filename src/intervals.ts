@@ -31,6 +31,7 @@ import {
   deriveLapLabelSpec,
   extractStreams,
   isAlreadyLabeled,
+  specOverlaps,
   verifySpec,
 } from "./activity-labeler.js";
 import {
@@ -547,6 +548,27 @@ export async function runLabelActivityFromPlan(
       detail: derivation.detail,
       spec: [],
       verification: null,
+    };
+  }
+  // 4b. Pre-write guard: Intervals 422s overlapping intervals. The lap
+  // derivation sanitizes overlaps away, so this should never fire — if
+  // it does, abort cleanly (the fan-out logs the result at info level)
+  // instead of sending a doomed write that pages as a fan-out failure
+  // and retries on every ACTIVITY_UPDATED.
+  if (specOverlaps(derivation.spec)) {
+    return {
+      ...base,
+      eventId,
+      status: "aborted",
+      reason: "overlapping_spec",
+      detail: {
+        message:
+          "Derived label spec contains overlapping intervals; not written.",
+        spec: derivation.spec,
+      },
+      spec: [],
+      verification: null,
+      warnings: derivation.warnings,
     };
   }
   // 5. Idempotency: skip when the spec already holds.

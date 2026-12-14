@@ -8,6 +8,8 @@ import {
   deriveLapLabelSpec,
   extractStreams,
   isAlreadyLabeled,
+  sanitizeLaps,
+  specOverlaps,
   verifySpec,
   type DetectedInterval,
   type LabelSpecEntry,
@@ -879,4 +881,103 @@ test("lap derivation: the [0-0] artifact is dropped, not matched", () => {
   assert.equal(r.spec.length, 5);
   assert.equal(r.spec[0].start_index, 0);
   assert.equal(r.spec[0].end_index, 600);
+});
+
+// --- Overlap sanitization (Dec 14, 2026 prod 422) ---------------------------
+
+test("sanitizeLaps: contained lap dropped (prod shape (0,149)+(137,143))", () => {
+  const warnings: string[] = [];
+  const kept = sanitizeLaps(
+    [
+      { start: 0, end: 149 },
+      { start: 137, end: 143 },
+      { start: 149, end: 300 },
+    ],
+    warnings,
+  );
+  assert.deepEqual(kept, [
+    { start: 0, end: 149 },
+    { start: 149, end: 300 },
+  ]);
+  assert.ok(warnings.some((w) => w.includes("contained")));
+});
+
+test("sanitizeLaps: partial overlap clipped to previous end", () => {
+  const warnings: string[] = [];
+  const kept = sanitizeLaps(
+    [
+      { start: 0, end: 100 },
+      { start: 90, end: 180 },
+    ],
+    warnings,
+  );
+  assert.deepEqual(kept, [
+    { start: 0, end: 100 },
+    { start: 100, end: 180 },
+  ]);
+  assert.ok(warnings.some((w) => w.includes("clipped")));
+});
+
+test("sanitizeLaps: clip-to-degenerate lap dropped", () => {
+  const warnings: string[] = [];
+  const kept = sanitizeLaps(
+    [
+      { start: 0, end: 100 },
+      { start: 50, end: 100 },
+    ],
+    warnings,
+  );
+  assert.deepEqual(kept, [{ start: 0, end: 100 }]);
+});
+
+test("sanitizeLaps: normal non-overlapping sequence unchanged, no warnings", () => {
+  const warnings: string[] = [];
+  const input = [
+    { start: 0, end: 600 },
+    { start: 600, end: 1800 },
+    { start: 1800, end: 2100 },
+  ];
+  assert.deepEqual(sanitizeLaps(input, warnings), input);
+  assert.deepEqual(warnings, []);
+});
+
+test("lap derivation: unsorted overlapping laps sanitize before matching", () => {
+  const r = deriveLap(
+    thresholdPlan,
+    [
+      iv(600, 1800, 250),
+      iv(0, 600, 200, "RECOVERY"),
+      iv(500, 550, 200, "RECOVERY"),
+      iv(1800, 2100, 200, "RECOVERY"),
+      iv(2100, 3300, 250),
+      iv(3300, 3900, 200, "RECOVERY"),
+    ],
+    { streams: makeStreams(3900, thresholdWattsAt), movingTime: 3900 },
+  );
+  assert.equal(r.status, "ok");
+  if (r.status !== "ok") return;
+  assert.equal(specOverlaps(r.spec), false);
+  assert.deepEqual(
+    r.spec.map((e) => [e.start_index, e.end_index]),
+    [
+      [0, 600],
+      [600, 1800],
+      [1800, 2100],
+      [2100, 3300],
+      [3300, 3901],
+    ],
+  );
+  assert.ok(r.warnings.some((w) => w.includes("contained")));
+});
+
+test("specOverlaps: detects overlap, accepts abutting", () => {
+  const entry = (s: number, e: number): LabelSpecEntry => ({
+    start_index: s,
+    end_index: e,
+    type: "WORK",
+    label: "x",
+  });
+  assert.equal(specOverlaps([entry(0, 149), entry(137, 143)]), true);
+  assert.equal(specOverlaps([entry(0, 149), entry(149, 300)]), false);
+  assert.equal(specOverlaps([]), false);
 });
