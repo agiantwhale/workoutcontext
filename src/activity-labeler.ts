@@ -52,7 +52,7 @@ export type LabelDerivation =
     }
   | {
       status: "aborted";
-      reason: "sparse_streams" | "alignment_mismatch";
+      reason: "sparse_streams" | "alignment_mismatch" | "count_mismatch";
       detail: Record<string, unknown>;
     };
 
@@ -706,6 +706,33 @@ export function deriveLapLabelSpec(input: LapDeriveInput): LabelDerivation {
       detail: {
         message: "The activity has no usable detected intervals (laps) to label.",
         plan_steps: steps.length,
+      },
+    };
+  }
+
+  // Count gate (Jae, Dec 15, 2026): ordinal lap→step matching is only
+  // trustworthy when the counts align. A mismatch beyond ±1 (auto-lap
+  // overlays, extra/missing lap presses) means labels would land on the
+  // wrong intervals — abort cleanly instead of writing wrong labels.
+  // ±1 absorbs the common cases: one trailing lap past the plan, or the
+  // final step not reached. Compared post-sanitize — contained-lap drops
+  // move the count toward the plan, and the sanitized sequence is what
+  // would be labeled. No marker is set on abort: if the athlete edits
+  // laps, a later ACTIVITY_UPDATED re-runs and may now match.
+  if (Math.abs(laps.length - steps.length) > 1) {
+    return {
+      status: "aborted",
+      reason: "count_mismatch",
+      detail: {
+        message:
+          `The activity has ${laps.length} detected intervals for ` +
+          `${steps.length} plan steps — outside the ±1 tolerance, so ` +
+          `ordinal lap-to-step matching is not trustworthy. Not labeled.`,
+        plan_steps: steps.length,
+        detected_intervals: laps.length,
+        raw_detected_intervals: detected.length,
+        tolerance: 1,
+        warnings,
       },
     };
   }
