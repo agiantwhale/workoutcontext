@@ -1,6 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { ok } from "./util.js";
+import { ok, okRaw } from "./util.js";
 import { retryAfterMs } from "./retry-after.js";
 import {
   addActivitiesFormatted,
@@ -114,7 +114,11 @@ import type {
   HevySyncResult,
 } from "./hevy-intervals-sync.js";
 import { normalizeIntervalsDate, normalizeIntervalsDateTime } from "./intervals-datetime.js";
-import { applyLibraryCap } from "./library-paging.js";
+import {
+  applyLibraryCap,
+  pageLibraryWorkouts,
+  slimFolders,
+} from "./library-paging.js";
 import { clampedEndIndexFromError } from "./interval-stats-clamp.js";
 import {
   DEFAULT_STREAM_MAX_POINTS,
@@ -286,16 +290,24 @@ export function mapCoachCallError(
 // Intervals fetch bound to a token getter. The MCP tool is a thin wrapper
 // around runLabelActivityFromPlan with the session's fetch.
 
+export type IntervalsFetchOptions = {
+  rawOnParseError?: boolean;
+  // Return the response body as raw text without JSON.parse. For huge
+  // payloads the caller forwards verbatim (see okRaw) — parsing is the
+  // memory multiplier. Error/429 handling is identical either way.
+  rawText?: boolean;
+};
+
 export type IntervalsFetch = (
   path: string,
   init?: RequestInit,
-  options?: { rawOnParseError?: boolean },
+  options?: IntervalsFetchOptions,
 ) => Promise<unknown>;
 
 export function createIntervalsFetch(
   getAccessToken: () => Promise<string>,
 ): IntervalsFetch {
-  return async (path: string, init: RequestInit = {}, options: { rawOnParseError?: boolean } = {}) => {
+  return async (path: string, init: RequestInit = {}, options: IntervalsFetchOptions = {}) => {
     const headers = new Headers(init.headers);
     headers.set("Authorization", `Bearer ${await getAccessToken()}`);
     headers.set("Accept", "application/json");
@@ -318,6 +330,7 @@ export function createIntervalsFetch(
     if (!res.ok) {
       throw new IntervalsHttpError(init.method ?? "GET", path, res.status, text);
     }
+    if (options.rawText) return text;
     if (!text) return null;
     try {
       return JSON.parse(text);
@@ -3380,7 +3393,7 @@ export function registerIntervalsTools(
 
   server.tool(
     "intervals_list_library_workouts",
-    "List the athlete's workout library (saved workouts, distinct from calendar events). Returns at most `limit` workouts (default 100, max 500) — page with `offset`, or narrow to one folder with `folder_id`. Coaching-file notes live in the library too; read them via intervals_get_coaching_file and never schedule them as sessions.",
+    "List the athlete's workout library (saved workouts, distinct from calendar events). Returns at most `limit` workouts (default 100, max 500) — page with `offset`, or narrow to one folder with `folder_id`. Responses are also capped at ~1 MB: if that truncates the page, the result is an object {workouts, truncated, returned, total, next_offset, note} instead of a plain array — continue with offset=next_offset. Coaching-file notes live in the library too; read them via intervals_get_coaching_file and never schedule them as sessions.",
     {
       limit: z
         .number()
@@ -3402,7 +3415,9 @@ export function registerIntervalsTools(
     async ({ limit, offset, folder_id, athlete_id }) => {
       const target = coachTarget(athlete_id, "intervals_list_library_workouts");
       const data = await intervalsFetch(`/athlete/${target}/workouts`);
-      return ok(applyLibraryCap(data, { limit, offset, folderId: folder_id }));
+      return ok(
+        pageLibraryWorkouts(data, { limit, offset, folderId: folder_id }),
+      );
     },
   );
 
@@ -3534,19 +3549,36 @@ export function registerIntervalsTools(
 
   server.tool(
     "intervals_list_folders",
-    "List workout folders for the athlete. Returns at most `limit` folders (default 100, max 500).",
+    "List workout folders for the athlete (id, name, type, num_workouts). Embedded contents are stripped by default — each folder carries children_count/workouts_count instead of the nested arrays; fetch a folder's workouts with intervals_list_library_workouts + folder_id. Returns at most `limit` folders (default 100, max 500); `limit` does not apply with include_children, which returns every folder with full contents.",
     {
       limit: z
         .number()
         .int()
         .optional()
-        .describe("Max folders to return (default 100, max 500)."),
+        .describe(
+          "Max folders to return (default 100, max 500). Ignored when include_children is true.",
+        ),
+      include_children: z
+        .boolean()
+        .optional()
+        .describe(
+          "Include each folder's embedded children/workouts arrays, returning ALL folders (limit does not apply). Default false: plan folders embed their full contents and the response can reach tens of MB. Only opt in when the nested contents are genuinely needed.",
+        ),
       athlete_id: athleteIdField,
     },
-    async ({ limit, athlete_id }) => {
+    async ({ limit, include_children, athlete_id }) => {
       const target = coachTarget(athlete_id, "intervals_list_folders");
+      if (include_children) {
+        // Raw passthrough: the full tree can be tens of MB; parsing and
+        // re-stringifying it is what reset the isolate (Dec 13, 2026).
+        // The upstream body is already the JSON we would return.
+        const text = (await intervalsFetch(`/athlete/${target}/folders`, {}, {
+          rawText: true,
+        })) as string;
+        return okRaw(text);
+      }
       const data = await intervalsFetch(`/athlete/${target}/folders`);
-      return ok(applyLibraryCap(data, { limit }));
+      return ok(slimFolders(applyLibraryCap(data, { limit })));
     },
   );
 
