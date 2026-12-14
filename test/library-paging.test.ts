@@ -103,3 +103,65 @@ test("slimFolders maps arrays, passes non-arrays through", () => {
   const obj = { error: "nope" };
   assert.equal(slimFolders(obj), obj);
 });
+
+import { pageLibraryWorkouts } from "../src/library-paging.ts";
+
+const big = (id: number, chars: number, folderId = 1) => ({
+  id,
+  folder_id: folderId,
+  description: "x".repeat(chars),
+});
+
+test("pageLibraryWorkouts under budget returns the plain array", () => {
+  const items = [big(1, 10), big(2, 10)];
+  const out = pageLibraryWorkouts(items, {}, 1000);
+  assert.deepEqual(out, items);
+});
+
+test("pageLibraryWorkouts truncates by bytes with a continuation wrapper", () => {
+  const items = [big(1, 400), big(2, 400), big(3, 400), big(4, 400)];
+  const out = pageLibraryWorkouts(items, {}, 1000) as Record<string, unknown>;
+  assert.equal(out.truncated, true);
+  assert.equal(out.returned, 2);
+  assert.equal(out.total, 4);
+  assert.equal(out.next_offset, 2);
+  assert.deepEqual(
+    (out.workouts as Array<{ id: number }>).map((w) => w.id),
+    [1, 2],
+  );
+  assert.match(String(out.note), /offset=2/);
+});
+
+test("pageLibraryWorkouts always returns a single oversized workout", () => {
+  const items = [big(1, 5000), big(2, 10)];
+  const out = pageLibraryWorkouts(items, {}, 1000) as Record<string, unknown>;
+  assert.equal(out.returned, 1);
+  assert.equal((out.workouts as Array<{ id: number }>)[0].id, 1);
+  assert.equal(out.next_offset, 1);
+});
+
+test("pageLibraryWorkouts offset/folder interplay with truncation", () => {
+  const items = [big(1, 400, 7), big(2, 400, 7), big(3, 400, 7), big(4, 400, 9)];
+  const out = pageLibraryWorkouts(
+    items,
+    { offset: 1, folderId: 7 },
+    600,
+  ) as Record<string, unknown>;
+  assert.equal(out.total, 3); // folder-filtered total
+  assert.equal(out.returned, 1);
+  assert.equal(out.next_offset, 2);
+  // Paging from next_offset reaches the tail as a plain array.
+  const tail = pageLibraryWorkouts(items, { offset: 3, folderId: 7 }, 1000);
+  assert.deepEqual(tail, []);
+  const second = pageLibraryWorkouts(
+    [big(1, 400), big(2, 400), big(3, 400)],
+    { offset: 2 },
+    1000,
+  ) as Array<{ id: number }>;
+  assert.deepEqual(second.map((w) => w.id), [3]);
+});
+
+test("pageLibraryWorkouts non-array passes through", () => {
+  const obj = { error: "nope" };
+  assert.equal(pageLibraryWorkouts(obj), obj);
+});

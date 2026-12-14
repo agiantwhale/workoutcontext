@@ -114,7 +114,11 @@ import type {
   HevySyncResult,
 } from "./hevy-intervals-sync.js";
 import { normalizeIntervalsDate, normalizeIntervalsDateTime } from "./intervals-datetime.js";
-import { applyLibraryCap, slimFolders } from "./library-paging.js";
+import {
+  applyLibraryCap,
+  pageLibraryWorkouts,
+  slimFolders,
+} from "./library-paging.js";
 import { clampedEndIndexFromError } from "./interval-stats-clamp.js";
 import {
   DEFAULT_STREAM_MAX_POINTS,
@@ -3389,7 +3393,7 @@ export function registerIntervalsTools(
 
   server.tool(
     "intervals_list_library_workouts",
-    "List the athlete's workout library (saved workouts, distinct from calendar events). Returns at most `limit` workouts (default 100, max 500) — page with `offset`, or narrow to one folder with `folder_id`. Coaching-file notes live in the library too; read them via intervals_get_coaching_file and never schedule them as sessions.",
+    "List the athlete's workout library (saved workouts, distinct from calendar events). Returns at most `limit` workouts (default 100, max 500) — page with `offset`, or narrow to one folder with `folder_id`. Responses are also capped at ~1 MB: if that truncates the page, the result is an object {workouts, truncated, returned, total, next_offset, note} instead of a plain array — continue with offset=next_offset. Coaching-file notes live in the library too; read them via intervals_get_coaching_file and never schedule them as sessions.",
     {
       limit: z
         .number()
@@ -3411,7 +3415,9 @@ export function registerIntervalsTools(
     async ({ limit, offset, folder_id, athlete_id }) => {
       const target = coachTarget(athlete_id, "intervals_list_library_workouts");
       const data = await intervalsFetch(`/athlete/${target}/workouts`);
-      return ok(applyLibraryCap(data, { limit, offset, folderId: folder_id }));
+      return ok(
+        pageLibraryWorkouts(data, { limit, offset, folderId: folder_id }),
+      );
     },
   );
 

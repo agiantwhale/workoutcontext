@@ -70,3 +70,54 @@ export function applyLibraryCap(
   const start = clampOffset(opts.offset);
   return list.slice(start, start + clampLimit(opts.limit));
 }
+
+// Byte budget for one list_library_workouts response. The count cap
+// alone allowed 2.6–3.0 MB responses (100 workouts × ~27 KB of
+// descriptions/workout_doc, Dec 13, 2026 incident). ~1 MB serialized
+// keeps the response path's ~7–9× peak comfortably inside the isolate.
+export const LIBRARY_BYTE_BUDGET = 1_000_000;
+
+// Count cap + byte budget for intervals_list_library_workouts. When the
+// page fits the budget, returns the plain array exactly as
+// applyLibraryCap did. When bytes truncate the page, returns a wrapper
+// {workouts, truncated, returned, total, next_offset, note} so the
+// assistant can continue paging instead of silently losing the tail.
+// A single workout larger than the budget is still returned — never
+// zero items when matches exist.
+export function pageLibraryWorkouts(
+  items: unknown,
+  opts: { limit?: number; offset?: number; folderId?: number } = {},
+  byteBudget: number = LIBRARY_BYTE_BUDGET,
+): unknown {
+  if (!Array.isArray(items)) return items;
+  let list = items as Array<Record<string, unknown>>;
+  if (opts.folderId !== undefined) {
+    list = list.filter((w) => w.folder_id === opts.folderId);
+  }
+  const total = list.length;
+  const start = clampOffset(opts.offset);
+  const page = list.slice(start, start + clampLimit(opts.limit));
+
+  let bytes = 2; // "[]"
+  let count = 0;
+  for (const item of page) {
+    const size = JSON.stringify(item)?.length ?? 4;
+    if (count > 0 && bytes + size + 1 > byteBudget) break;
+    bytes += size + 1;
+    count++;
+  }
+  if (count >= page.length) return page;
+
+  const nextOffset = start + count;
+  return {
+    workouts: page.slice(0, count),
+    truncated: true,
+    returned: count,
+    total,
+    next_offset: nextOffset,
+    note:
+      `Response truncated to ${count} of ${total} matching workouts ` +
+      `to stay under the ~1 MB size budget. Continue with ` +
+      `offset=${nextOffset}, or narrow with folder_id.`,
+  };
+}
