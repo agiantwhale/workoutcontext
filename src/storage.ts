@@ -209,6 +209,18 @@ export interface UserSettings {
   // registry keys by pair and hevy→intervals is already taken).
   cadenceStrengthSync?: boolean;
 
+  // Strength load from RPE: when true, the Intervals webhook fan-out
+  // sets icu_training_load + icu_rpe (Foster sRPE: mean working-set RPE
+  // × minutes ÷ 10) on WeightTraining activities that arrive without a
+  // load — native Hevy sync, Cadence, any source. Never overwrites an
+  // existing load. Default off for everyone (missing key reads false):
+  // it writes the fitness/fatigue input, so it is opt-in like the
+  // Cadence stamp rather than default-on like auto-label. Not a
+  // registry entry — intervals→intervals is taken by auto-label, so
+  // this is its own boolean with a dedicated row under the Intervals
+  // card's Automations block.
+  strengthLoadFromRpe?: boolean;
+
   // Opaque per-user secret pasted into Hevy's webhook settings page as
   // the Authorization header value. Hevy POSTs to /webhooks/hevy with
   // this header; the worker reverse-resolves it to a userId. Generated

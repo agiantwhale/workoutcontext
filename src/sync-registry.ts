@@ -137,6 +137,16 @@ export function isCadenceSyncEnabled(settings:
   return settings?.cadenceStrengthSync === true;
 }
 
+// Strength load from RPE: webhook automation inside Intervals, like
+// auto-label, but intervals→intervals is already taken in the registry
+// so it is its own UserSettings boolean. Default off.
+export function isStrengthLoadFromRpeEnabled(settings:
+  | { strengthLoadFromRpe?: boolean }
+  | undefined,
+): boolean {
+  return settings?.strengthLoadFromRpe === true;
+}
+
 // Lookup is by (source, dest) since the pair is unique within the registry.
 // Returns undefined when the pair isn't registered — POST handler treats
 // that as "reject the request" (don't persist arbitrary keys).
