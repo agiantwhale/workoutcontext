@@ -72,6 +72,7 @@ import {
   weatherConfigFields,
   wellnessFields,
 } from "./activity-body-schema.js";
+import { eventCategoryTypeError } from "./event-validation.js";
 import {
   applyWorkoutPatch,
   assertStructuredWorkoutAllowedForCategory,
@@ -1999,7 +2000,7 @@ export function registerIntervalsTools(
       .enum(eventCategoryValues)
       .default("WORKOUT")
       .describe(
-        "Event category. Defaults to WORKOUT. TARGET events require a `type` (the sport the target applies to).",
+        "Event category. Defaults to WORKOUT. Race events (RACE_A, RACE_B, RACE_C) and TARGET events require a `type` (the race sport / the sport the target applies to) — Intervals rejects them without one.",
       ),
     name: z.string().min(1),
     description: z
@@ -2168,7 +2169,7 @@ export function registerIntervalsTools(
     "Create a calendar event (planned workout, race, note). For a planned workout with structure, pass it as structured JSON via `workout` (+ optional `caption`); the server renders DSL, stores the JSON in an HTML comment, and verifies the result. Raw DSL in `description` still works. " +
       "For strength, pass `hevy_routine_id` to schedule a Hevy routine directly (the server fetches it, renders the prescription table, and stores the prescription JSON in an HTML comment; `type` defaults to WeightTraining). " +
       "For strength events, the Cadence plan is stored as an HTML comment automatically when your Cadence sync setting is on (Settings → Strength workouts → Cadence): with `hevy_routine_id` the plan is derived from the routine; pass `cadence_strength` explicitly when you already have the plan JSON. " +
-      "Categories: WORKOUT, RACE_A, RACE_B, RACE_C, NOTE, PLAN, HOLIDAY, SICK, INJURED, SET_EFTP, FITNESS_DAYS, SEASON_START, TARGET, SET_FITNESS. NOTEs have no `type`, and their descriptions render Markdown. TARGET events require a `type` (the sport the target applies to).",
+      "Categories: WORKOUT, RACE_A, RACE_B, RACE_C, NOTE, PLAN, HOLIDAY, SICK, INJURED, SET_EFTP, FITNESS_DAYS, SEASON_START, TARGET, SET_FITNESS. NOTEs have no `type`, and their descriptions render Markdown. Race events (RACE_A/B/C) and TARGET events require a `type` — pass the race sport explicitly.",
     {
       ...EventInputShape,
       ...WorkoutParamsShape,
@@ -2186,6 +2187,22 @@ export function registerIntervalsTools(
         ...rest
       } = input;
       const target = coachTarget(athlete_id, "intervals_create_event");
+      // Race/TARGET events require a sport type (Intervals 422s
+      // otherwise). hevy_routine_id and workout.sport default the type,
+      // so only reject when nothing will supply one.
+      const categoryTypeError = eventCategoryTypeError(
+        rest.category,
+        rest.type,
+        hevyRoutineIdRaw !== undefined || workoutRaw !== undefined,
+      );
+      if (categoryTypeError) {
+        throw workoutError(
+          "WORKOUT_VALIDATION",
+          categoryTypeError,
+          { category: rest.category },
+          "Pass `type` (e.g. 'Run', 'Ride', 'Swim') alongside the category.",
+        );
+      }
       // A Hevy routine belongs to the caller's Hevy account — it cannot
       // be scheduled on a coached athlete's calendar. Reject before any
       // Hevy fetch so the error is the descriptive one, not a fetch
@@ -2918,7 +2935,7 @@ export function registerIntervalsTools(
             .passthrough(),
         )
         .describe(
-          "Array of `Event` objects (see OpenAPI spec). `category` defaults to WORKOUT per event — pass NOTE / RACE_A / RACE_B explicitly when that's what the event is. For retry-safe upsert, every event must carry a stable `external_id`.",
+          "Array of `Event` objects (see OpenAPI spec). `category` defaults to WORKOUT per event — pass NOTE / RACE_A / RACE_B explicitly when that's what the event is; race and TARGET events also require a `type`. For retry-safe upsert, every event must carry a stable `external_id`.",
         ),
       upsert: z
         .boolean()
@@ -2956,6 +2973,22 @@ export function registerIntervalsTools(
         const patchRaw = ev.workout_patch;
         const hevyRoutineIdRaw = ev.hevy_routine_id;
         try {
+          // Race/TARGET events require a sport type — same client-side
+          // check as intervals_create_event, collected per event so one
+          // bad event rejects the batch before anything is written.
+          const categoryTypeError = eventCategoryTypeError(
+            ev.category as string | undefined,
+            ev.type as string | undefined,
+            hevyRoutineIdRaw !== undefined || workoutRaw !== undefined,
+          );
+          if (categoryTypeError) {
+            throw workoutError(
+              "WORKOUT_VALIDATION",
+              categoryTypeError,
+              { index: i, category: ev.category },
+              "Pass `type` (e.g. 'Run', 'Ride', 'Swim') alongside the category.",
+            );
+          }
           // --- Hevy-routine path: same rules as intervals_create_event ---
           if (hevyRoutineIdRaw !== undefined) {
             // A Hevy routine belongs to the caller's Hevy account — it

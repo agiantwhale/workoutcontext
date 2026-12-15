@@ -689,14 +689,35 @@ export function deriveLapLabelSpec(input: LapDeriveInput): LabelDerivation {
   // overlaps clipped — see sanitizeLaps). The [0-0] artifact the server
   // sometimes stores is dropped, not matched.
   const warnings: string[] = [];
+  const sortedDetected = detected
+    .map((iv) => ({
+      start: num(iv.start_index),
+      end: num(iv.end_index),
+      distance: num(iv.distance),
+      movingTime: num(iv.moving_time),
+    }))
+    .filter(
+      (iv): iv is { start: number; end: number; distance: number | null; movingTime: number | null } =>
+        iv.start !== null && iv.end !== null && iv.end > iv.start,
+    )
+    .sort((a, b) => a.start - b.start);
+  // Drop trailing artifact intervals before the count gate: when the
+  // final interval ends at stream length−1, Intervals appends a stray
+  // ~1s RECOVERY with no distance (Dec 15, 2026: a 10mi single-step run
+  // + 184m overshoot read as 3 detected vs 1 plan step and tripped the
+  // ±1 gate). A ≤2s, zero-distance tail is never a real lap. Only the
+  // tail — a short interval mid-activity is the athlete's business.
+  while (sortedDetected.length > 1) {
+    const last = sortedDetected[sortedDetected.length - 1];
+    const seconds = last.movingTime ?? last.end - last.start;
+    if (seconds > 2 || (last.distance !== null && last.distance > 0)) break;
+    warnings.push(
+      `Trailing artifact interval (${last.start}, ${last.end}, ${seconds}s, no distance) dropped.`,
+    );
+    sortedDetected.pop();
+  }
   const laps = sanitizeLaps(
-    detected
-      .map((iv) => ({ start: num(iv.start_index), end: num(iv.end_index) }))
-      .filter(
-        (iv): iv is { start: number; end: number } =>
-          iv.start !== null && iv.end !== null && iv.end > iv.start,
-      )
-      .sort((a, b) => a.start - b.start),
+    sortedDetected.map(({ start, end }) => ({ start, end })),
     warnings,
   );
   if (laps.length === 0) {
