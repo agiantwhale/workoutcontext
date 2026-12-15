@@ -1934,7 +1934,7 @@ async function athleteHasCadenceStrengthField(
   }
 }
 
-// Which run/ride/swim sport groups have "Use Laps for Intervals" or "Keep
+// Which run/ride sport groups have "Use Laps for Intervals" or "Keep
 // All Laps" off? Auto-label needs both; the settings page warns in bold
 // red when auto-label is on and any are off. Null when the check
 // couldn't run — render fails open (no warning on a blip).

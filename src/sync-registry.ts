@@ -98,7 +98,7 @@ export const SYNCS: readonly SyncDescriptor[] = [
     notes: [
       "Labels the intervals already on a paired activity (upload or watch laps) from its linked plan workout.",
       "Only runs when the activity's interval count matches the planned workout's steps (±1); otherwise it skips rather than mislabel.",
-      "For best results, turn off auto-lap on your watch, and in Intervals.icu Settings check \"Use Laps for Intervals\" and \"Keep All Laps\" for each sport you label (Run, Ride, Swim) — that turns off interval auto-detection so laps match the workout steps.",
+      "For best results, turn off auto-lap on your watch, and in Intervals.icu Settings check \"Use Laps for Intervals\" and \"Keep All Laps\" for each sport you label (Run, Ride) — that turns off interval auto-detection so laps match the workout steps.",
     ],
   },
 ] as const;
@@ -142,16 +142,16 @@ export function isCadenceSyncEnabled(settings:
 // ("Use Laps for Intervals" + "Keep All Laps" per sport in Intervals
 // Settings; API fields use_laps_for_power_intervals /
 // keep_all_laps_for_power_intervals). Given the athlete's sport-settings
-// list, return display names of the run/ride/swim sport groups where
-// either is off — the settings page warns (bold red) only when
-// auto-label is on. WeightTraining/Other are excluded: structured
-// workouts don't label there. Unknown/malformed input returns []
+// list, return display names of the run/ride sport groups where either
+// is off — the settings page warns (bold red) only when auto-label is
+// on. Swim is excluded: the checkboxes aren't exposed for swim in the
+// Intervals UI, so warning would ask for something the user can't do.
+// WeightTraining/Other don't label either. Unknown/malformed input returns []
 // (fail open: no warning on a blip).
 const LAP_CHECK_TYPES = new Set([
   "Run", "VirtualRun", "TrailRun",
   "Ride", "VirtualRide", "MountainBikeRide", "GravelRide", "TrackRide",
   "Cyclocross", "EBikeRide", "EMountainBikeRide", "Handcycle",
-  "Swim", "OpenWaterSwim",
 ]);
 
 export function lapSettingsOffSports(sportSettings: unknown): string[] {
