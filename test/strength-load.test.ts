@@ -87,6 +87,8 @@ test("decide: native Hevy activity with null load gets load + session RPE", () =
     status: "set",
     sessionRpe: 8,
     trainingLoad: 39,
+    previousLoad: null,
+    inputs: { durationSec: 2911, meanRpe: 7.75, setsCounted: 6, setsExcluded: 4 },
   });
 });
 
@@ -146,4 +148,21 @@ test("toggle: default off, explicit true only", () => {
   assert.equal(isStrengthLoadFromRpeEnabled({}), false);
   assert.equal(isStrengthLoadFromRpeEnabled({ strengthLoadFromRpe: false }), false);
   assert.equal(isStrengthLoadFromRpeEnabled({ strengthLoadFromRpe: true }), true);
+});
+
+test("decide: force overwrites existing load, reports previous", () => {
+  const decision = decideStrengthLoad(
+    { ...nativeHevyActivity, icu_training_load: 30 },
+    { force: true },
+  );
+  assert.equal(decision.status, "set");
+  if (decision.status === "set") {
+    assert.equal(decision.previousLoad, 30);
+    assert.equal(decision.trainingLoad, 39);
+  }
+  // Force does not bypass the other guards.
+  assert.deepEqual(
+    decideStrengthLoad({ ...nativeHevyActivity, type: "Run" }, { force: true }),
+    { status: "skip", reason: "not_weight_training" },
+  );
 });

@@ -92,8 +92,21 @@ export function nativeStrengthExercises(
   return out.length > 0 ? out : null;
 }
 
+export interface StrengthLoadInputs {
+  durationSec: number;
+  meanRpe: number;
+  setsCounted: number;
+  setsExcluded: number;
+}
+
 export type StrengthLoadDecision =
-  | { status: "set"; sessionRpe: number; trainingLoad: number }
+  | {
+      status: "set";
+      sessionRpe: number;
+      trainingLoad: number;
+      inputs: StrengthLoadInputs;
+      previousLoad: number | null;
+    }
   | {
       status: "skip";
       reason:
@@ -112,11 +125,18 @@ export type StrengthLoadDecision =
 // Duration is moving_time, falling back to elapsed_time.
 export function decideStrengthLoad(
   activity: Record<string, unknown>,
+  // Manual tool only: explicit overwrite of an existing load. The
+  // webhook automation never passes this.
+  opts?: { force?: boolean },
 ): StrengthLoadDecision {
   if (activity.type !== "WeightTraining") {
     return { status: "skip", reason: "not_weight_training" };
   }
-  if (activity.icu_training_load != null) {
+  const previousLoad =
+    typeof activity.icu_training_load === "number"
+      ? activity.icu_training_load
+      : null;
+  if (activity.icu_training_load != null && !opts?.force) {
     return { status: "skip", reason: "load_already_set" };
   }
   const exercises = nativeStrengthExercises(activity.strength);
@@ -131,5 +151,33 @@ export function decideStrengthLoad(
         : 0;
   const trainingLoad = calculateTrainingLoad(sessionRpe, durationSec);
   if (trainingLoad == null) return { status: "skip", reason: "no_duration" };
-  return { status: "set", sessionRpe, trainingLoad };
+  let setsCounted = 0;
+  let setsExcluded = 0;
+  let rpeSum = 0;
+  for (const ex of exercises) {
+    for (const set of ex.sets ?? []) {
+      const counted =
+        (set.type ?? "normal").toLowerCase() !== "warmup" &&
+        typeof set.rpe === "number" &&
+        set.rpe > 0;
+      if (counted) {
+        setsCounted++;
+        rpeSum += set.rpe as number;
+      } else {
+        setsExcluded++;
+      }
+    }
+  }
+  return {
+    status: "set",
+    sessionRpe,
+    trainingLoad,
+    previousLoad,
+    inputs: {
+      durationSec,
+      meanRpe: Math.round((rpeSum / setsCounted) * 100) / 100,
+      setsCounted,
+      setsExcluded,
+    },
+  };
 }
