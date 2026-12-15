@@ -138,6 +138,43 @@ export function isCadenceSyncEnabled(settings:
   return settings?.cadenceStrengthSync === true;
 }
 
+// Auto-label depends on Intervals using watch laps as intervals
+// ("Use Laps for Intervals" + "Keep All Laps" per sport in Intervals
+// Settings; API fields use_laps_for_power_intervals /
+// keep_all_laps_for_power_intervals). Given the athlete's sport-settings
+// list, return display names of the run/ride sport groups where either
+// is off — the settings page warns (bold red) only when auto-label is
+// on. Swim/WeightTraining/Other are excluded: structured-workout
+// labeling is a run/ride concern, and warning on sports the user never
+// labels would be noise. Unknown/malformed input returns [] (fail open:
+// no warning on a blip).
+const LAP_CHECK_TYPES = new Set([
+  "Run", "VirtualRun", "TrailRun",
+  "Ride", "VirtualRide", "MountainBikeRide", "GravelRide", "TrackRide",
+  "Cyclocross", "EBikeRide", "EMountainBikeRide", "Handcycle",
+]);
+
+export function lapSettingsOffSports(sportSettings: unknown): string[] {
+  if (!Array.isArray(sportSettings)) return [];
+  const off: string[] = [];
+  for (const entry of sportSettings) {
+    if (!entry || typeof entry !== "object") continue;
+    const e = entry as Record<string, unknown>;
+    const types = Array.isArray(e.types)
+      ? e.types.filter((t): t is string => typeof t === "string")
+      : [];
+    const relevant = types.filter((t) => LAP_CHECK_TYPES.has(t));
+    if (relevant.length === 0) continue;
+    if (
+      e.use_laps_for_power_intervals !== true ||
+      e.keep_all_laps_for_power_intervals !== true
+    ) {
+      off.push(relevant[0]);
+    }
+  }
+  return off;
+}
+
 // Strength load from RPE: webhook automation inside Intervals, like
 // auto-label, but intervals→intervals is already taken in the registry
 // so it is its own UserSettings boolean. Default off.
