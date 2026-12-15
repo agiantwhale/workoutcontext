@@ -67,6 +67,7 @@ import {
   DEFAULT_SYNCS,
   isStrengthLoadFromRpeEnabled,
   isSyncEnabled,
+  lapSettingsOffSports,
   lookupSync,
   SYNCS,
   syncKey,
@@ -1894,6 +1895,25 @@ async function handleSettingsSyncToggle(
 // couldn't run (no Intervals cred, or the list call failed): callers fail
 // open on render (don't hide the row on a blip) and fail closed on enable
 // (don't flip the flag without proof). "0" is the Intervals self athlete.
+function makeUserIntervalsFetch(env: Env, userId: string) {
+  const getAccessToken = makeAccessTokenGetter(
+    INTERVALS_OAUTH,
+    env.INTERVALS_CLIENT_ID,
+    env.INTERVALS_CLIENT_SECRET,
+    async () => {
+      const c = await getCred(env.OAUTH_KV, userId, "intervals");
+      return c?.tokens ?? null;
+    },
+    async (tokens) => {
+      const c = await getCred(env.OAUTH_KV, userId, "intervals");
+      if (!c) return;
+      await setCred(env.OAUTH_KV, userId, "intervals", { ...c, tokens });
+    },
+    { pending: null },
+  );
+  return createIntervalsFetch(getAccessToken);
+}
+
 async function athleteHasCadenceStrengthField(
   env: Env,
   userId: string,
@@ -1901,22 +1921,7 @@ async function athleteHasCadenceStrengthField(
   const cred = await getCred(env.OAUTH_KV, userId, "intervals");
   if (!cred) return null;
   try {
-    const getAccessToken = makeAccessTokenGetter(
-      INTERVALS_OAUTH,
-      env.INTERVALS_CLIENT_ID,
-      env.INTERVALS_CLIENT_SECRET,
-      async () => {
-        const c = await getCred(env.OAUTH_KV, userId, "intervals");
-        return c?.tokens ?? null;
-      },
-      async (tokens) => {
-        const c = await getCred(env.OAUTH_KV, userId, "intervals");
-        if (!c) return;
-        await setCred(env.OAUTH_KV, userId, "intervals", { ...c, tokens });
-      },
-      { pending: null },
-    );
-    const intervalsFetch = createIntervalsFetch(getAccessToken);
+    const intervalsFetch = makeUserIntervalsFetch(env, userId);
     const items = await intervalsFetch(`/athlete/0/custom-item`);
     return hasCadenceStrengthField(items);
   } catch (error) {
@@ -1924,6 +1929,30 @@ async function athleteHasCadenceStrengthField(
       "settings/cadence-field-check",
       { userId },
       `custom-item list failed: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    return null;
+  }
+}
+
+// Which run/ride sport groups have "Use Laps for Intervals" or "Keep
+// All Laps" off? Auto-label needs both; the settings page warns in bold
+// red when auto-label is on and any are off. Null when the check
+// couldn't run — render fails open (no warning on a blip).
+async function athleteLapSettingsOffSports(
+  env: Env,
+  userId: string,
+): Promise<string[] | null> {
+  const cred = await getCred(env.OAUTH_KV, userId, "intervals");
+  if (!cred) return null;
+  try {
+    const intervalsFetch = makeUserIntervalsFetch(env, userId);
+    const sportSettings = await intervalsFetch(`/athlete/0/sport-settings`);
+    return lapSettingsOffSports(sportSettings);
+  } catch (error) {
+    createLogger(userId).info(
+      "settings/lap-settings-check",
+      { userId },
+      `sport-settings list failed: ${error instanceof Error ? error.message : String(error)}`,
     );
     return null;
   }
@@ -2929,6 +2958,7 @@ export function renderProviderSyncRows(
   cadenceStrengthSync?: boolean,
   cadenceFieldExists?: boolean | null,
   strengthLoadFromRpe?: boolean,
+  lapSettingsOff?: string[] | null,
 ): string {
   const active = new Set(activeProviders(env).map((p) => p.name));
   const rows = syncsForSource(source).filter((s) => active.has(s.dest));
@@ -2969,6 +2999,13 @@ export function renderProviderSyncRows(
     const disabledHint = disabled
       ? `<p class="sync-hint">Connect ${escape(destLabel)} to enable.</p>`
       : "";
+    // Auto-label only: bold red warning when the feature is ON but the
+    // athlete's Intervals sport settings don't use laps — labeling will
+    // skip/mislabel until they turn both checkboxes on.
+    const lapWarning =
+      sameProvider && enabled && lapSettingsOff && lapSettingsOff.length > 0
+        ? `<p class="sync-warning">Turn on "Use Laps for Intervals" and "Keep All Laps" in Intervals.icu Settings for ${escape(lapSettingsOff.join(", "))} — auto-label needs watch laps, not auto-detected intervals.</p>`
+        : "";
     return `
       <form method="POST" action="/settings/sync-toggle" class="sync-toggle-row">
         <input type="hidden" name="source" value="${escape(sync.source)}" />
@@ -2977,6 +3014,7 @@ export function renderProviderSyncRows(
         <button type="submit" class="sync-row"${disabled ? " disabled" : ""} aria-label="${escape(ariaLabel)}">${escape(buttonLabel)}</button>
         ${fieldsLine}
         ${notesLines}
+        ${lapWarning}
         ${disabledHint}
       </form>`;
   }).join("\n");
@@ -3131,6 +3169,13 @@ async function renderSettingsPage(
     ? await athleteHasCadenceStrengthField(env, session.userId)
     : null;
 
+  // Auto-label lap-settings warning: only checked (and only rendered)
+  // when auto-label is on — no warning, no API call, when it's off.
+  const autoLabelOn = isSyncEnabled(userSettings.syncs, "intervals", "intervals");
+  const lapSettingsOff = autoLabelOn && intervalsConnected
+    ? await athleteLapSettingsOffSports(env, session.userId)
+    : null;
+
   // Fetch every OAuth grant this user has issued — each one represents an MCP
   // client (Claude, Claude Code, etc.) that's been authorized to call tools on
   // their behalf. lookupClient is deduped via the cache below so multiple
@@ -3226,6 +3271,7 @@ async function renderSettingsPage(
           userSettings.cadenceStrengthSync,
           cadenceFieldExists,
           userSettings.strengthLoadFromRpe,
+          lapSettingsOff,
         );
         const webhookBlock =
           ui.name === "hevy" && hevyWebhookToken
@@ -3839,6 +3885,7 @@ function htmlResponse(
        .sync-fields{font-size:.8rem;color:var(--mut);margin:0;padding-left:1.5rem}
        .sync-fields code{font-size:.8rem;color:var(--mut)}
        .sync-hint{font-size:.8rem;color:var(--mut);margin:0;padding-left:1.5rem;font-style:italic}
+       .sync-warning{font-size:.85rem;color:#d00;font-weight:bold;margin:0;padding-left:1.5rem}
 
        /* Hevy webhook setup disclosure — same top-margin as .sync-block so it
           sits with breathing room beneath the auto-sync rows. */

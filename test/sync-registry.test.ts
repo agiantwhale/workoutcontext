@@ -64,3 +64,27 @@ test("cadence sync is off by default and is not a registry entry", () => {
   assert.equal(isCadenceSyncEnabled({ cadenceStrengthSync: true }), true);
   assert.equal(lookupSync("hevy", "intervals")?.customFields?.includes("CadenceStrength"), true);
 });
+
+import { lapSettingsOffSports } from "../src/sync-registry.ts";
+
+test("lapSettingsOffSports: run/ride groups (swim excluded: no UI checkboxes) with either setting off are named", () => {
+  const settings = [
+    { types: ["Ride", "VirtualRide"], use_laps_for_power_intervals: true, keep_all_laps_for_power_intervals: true },
+    { types: ["Run", "TrailRun"], use_laps_for_power_intervals: false, keep_all_laps_for_power_intervals: true },
+    { types: ["Swim"], use_laps_for_power_intervals: false, keep_all_laps_for_power_intervals: false },
+    { types: ["WeightTraining"], use_laps_for_power_intervals: false, keep_all_laps_for_power_intervals: false },
+  ];
+  assert.deepEqual(lapSettingsOffSports(settings), ["Run"]);
+});
+
+test("lapSettingsOffSports: all on / malformed input → no warning", () => {
+  assert.deepEqual(
+    lapSettingsOffSports([
+      { types: ["Run"], use_laps_for_power_intervals: true, keep_all_laps_for_power_intervals: true },
+    ]),
+    [],
+  );
+  assert.deepEqual(lapSettingsOffSports(null), []);
+  assert.deepEqual(lapSettingsOffSports("nope"), []);
+  assert.deepEqual(lapSettingsOffSports([null, 42, {}]), []);
+});
