@@ -1039,6 +1039,33 @@ test("count gate: compared post-sanitize (prod shape (0,149)+(137,143) counts as
   assert.ok(r.warnings.some((w) => w.includes("contained")));
 });
 
+test("trailing ≤2s artifact interval dropped before count gate (Dec 15 prod shape)", () => {
+  // easyPlan = 1 step. Detected: the step lap, a 49s overshoot lap, and
+  // the server's stray 1s RECOVERY artifact (no distance). Raw 3 vs 1
+  // would abort; artifact dropped → 2 vs 1 proceeds.
+  const artifact = { ...iv(4545, 4546, 0, "RECOVERY"), distance: null };
+  const r = deriveLap(
+    easyPlan,
+    [iv(0, 4496, 236), iv(4496, 4545, 244), artifact],
+    { streams: makeStreams(4546, () => 236), movingTime: 4545 },
+  );
+  assert.equal(r.status, "ok");
+  if (r.status !== "ok") return;
+  assert.ok(r.warnings.some((w) => w.includes("artifact")));
+});
+
+test("trailing short interval WITH distance is kept (real lap)", () => {
+  const short = { ...iv(4545, 4547, 244), distance: 8 };
+  const r = deriveLap(
+    easyPlan,
+    [iv(0, 4496, 236), iv(4496, 4545, 244), short],
+    { streams: makeStreams(4547, () => 236), movingTime: 4547 },
+  );
+  assert.equal(r.status, "aborted");
+  if (r.status !== "aborted") return;
+  assert.equal(r.reason, "count_mismatch");
+});
+
 test("count gate: window-based path has no detected laps and is ungated", () => {
   const r = derive(thresholdPlan, {
     streams: makeStreams(3900, thresholdWattsAt),
