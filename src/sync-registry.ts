@@ -98,7 +98,7 @@ export const SYNCS: readonly SyncDescriptor[] = [
     notes: [
       "Labels the intervals already on a paired activity (upload or watch laps) from its linked plan workout.",
       "Only runs when the activity's interval count matches the planned workout's steps (±1); otherwise it skips rather than mislabel.",
-      "For best results, turn off auto-lap on your watch and interval auto-detection in Intervals.icu so laps match the workout steps.",
+      "For best results, turn off auto-lap on your watch, and in Intervals.icu Settings (per sport) check \"Use Laps for Intervals\" and \"Keep All Laps\" — that turns off interval auto-detection so laps match the workout steps.",
     ],
   },
 ] as const;
