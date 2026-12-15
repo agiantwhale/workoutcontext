@@ -75,6 +75,7 @@ export const SYNCS: readonly SyncDescriptor[] = [
     // must exist or the stamp is skipped (never a failed sync).
     customFields: ["CadenceStrength"],
     notes: [
+      "Intervals.icu now has its own native Hevy integration (Settings → Connections). If you enable that, turn this sync off — running both duplicates your strength workouts.",
       "Activity fields written: kg_lifted (total weight × reps), icu_rpe (average of working-set RPE, warmups excluded, rounded), icu_training_load (Foster sRPE × minutes ÷ 10, lands strength on the same fitness/fatigue curve as cycling/running TSS).",
       "icu_training_load is only stamped on activities created by this sync — if a wearable (Garmin / Strava / etc.) already uploaded an HR-bearing activity in the same window, Intervals's HR-derived HRSS is left alone.",
     ],
