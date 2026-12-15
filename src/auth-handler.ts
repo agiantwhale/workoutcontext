@@ -61,9 +61,11 @@ import { syncWithingsMeasurementsToHevy } from "./withings-hevy-sync.js";
 import { fetchWithingsReadingsByDate, type ReadingsByDate, type SyncResult } from "./withings-readings.js";
 import { syncHevyWorkoutToIntervals } from "./hevy-intervals-sync.js";
 import { hasCadenceStrengthField } from "./cadence-strength.js";
+import { decideStrengthLoad } from "./strength-load.js";
 import { subscribeHevyWebhook, unsubscribeHevyWebhook } from "./hevy-webhook.js";
 import {
   DEFAULT_SYNCS,
+  isStrengthLoadFromRpeEnabled,
   isSyncEnabled,
   lookupSync,
   SYNCS,
@@ -212,6 +214,9 @@ export const AuthHandler = {
     }
     if (url.pathname === "/settings/cadence-sync-toggle" && request.method === "POST") {
       return handleSettingsCadenceSyncToggle(request, env);
+    }
+    if (url.pathname === "/settings/strength-load-toggle" && request.method === "POST") {
+      return handleSettingsStrengthLoadToggle(request, env);
     }
     if (url.pathname === "/settings/hevy/rotate-webhook-token" && request.method === "POST") {
       return handleHevyRotateWebhookToken(request, env);
@@ -1419,12 +1424,16 @@ async function handleIntervalsActivityEvent(
       log.info("intervals/webhook", webhookFields, "unmapped athlete, skipping");
       return;
     }
-    // Per-user opt-in (Settings → Intervals.icu → "Auto-label
-    // activity intervals"). New signups get it on via DEFAULT_SYNCS; existing
-    // users opt in explicitly — a missing key reads as off.
+    // Per-user opt-ins (Settings → Intervals.icu → Automations):
+    // auto-label (new signups on via DEFAULT_SYNCS; existing users opt
+    // in — a missing key reads as off) and strength-load-from-RPE
+    // (off for everyone until opted in). Either one runs the fan-out;
+    // they share the activity re-fetch and fail independently.
     const settings = await getUserSettings(env.OAUTH_KV, userId);
-    if (!isSyncEnabled(settings.syncs, "intervals", "intervals")) {
-      log.info("intervals/webhook", webhookFields, "auto-label disabled in settings, skipping");
+    const autoLabelEnabled = isSyncEnabled(settings.syncs, "intervals", "intervals");
+    const strengthLoadEnabled = isStrengthLoadFromRpeEnabled(settings);
+    if (!autoLabelEnabled && !strengthLoadEnabled) {
+      log.info("intervals/webhook", webhookFields, "automations disabled in settings, skipping");
       return;
     }
     const activityId = extractActivityId(event);
@@ -1478,34 +1487,74 @@ async function handleIntervalsActivityEvent(
       },
       "pairing probe: payload vs re-fetch",
     );
-    if (hasActivityTag(activity, LABELED_TAG)) {
+    if (autoLabelEnabled) {
+      if (hasActivityTag(activity, LABELED_TAG)) {
+        log.info(
+          "intervals/webhook",
+          { ...webhookFields, activityId },
+          "already labeled (tag present), skipping",
+        );
+      } else {
+        const result = await runLabelActivityFromPlan(
+          intervalsFetch,
+          event.athleteId,
+          activityId,
+          activity,
+        );
+        if (result.status === "labeled") {
+          await appendActivityTag(intervalsFetch, activityId, LABELED_TAG);
+        }
+        log.info(
+          "intervals/webhook",
+          {
+            ...webhookFields,
+            activityId,
+            eventId: result.eventId ?? undefined,
+            status: result.status,
+            reason: result.reason ?? undefined,
+          },
+          JSON.stringify(result),
+        );
+      }
+    }
+    if (strengthLoadEnabled) {
+      // Backfill load on WeightTraining activities that arrived
+      // without one (native Hevy sync sets none; Cadence neither).
+      // decideStrengthLoad guards: WeightTraining only, load null
+      // only (never overwrites — and the null check is the
+      // idempotency marker, so the UPDATED event our own PUT fires
+      // skips; no tag needed), native strength with RPE required.
+      // The activity snapshot is from before any labeling above;
+      // labeling never touches load/strength, so it stays valid.
+      // Coach athletes: the webhook only fires for athletes who
+      // authorized this app and map to a userId, and the write uses
+      // that user's own token — no coach-scope path exists here,
+      // same as auto-label.
+      const decision = decideStrengthLoad(activity);
+      if (decision.status === "set") {
+        await intervalsFetch(`/activity/${encodeURIComponent(activityId)}`, {
+          method: "PUT",
+          body: JSON.stringify({
+            icu_training_load: decision.trainingLoad,
+            icu_rpe: decision.sessionRpe,
+          }),
+        });
+      }
       log.info(
         "intervals/webhook",
-        { ...webhookFields, activityId },
-        "already labeled (tag present), skipping",
+        {
+          ...webhookFields,
+          activityId,
+          status: decision.status,
+          reason: decision.status === "skip" ? decision.reason : undefined,
+          trainingLoad:
+            decision.status === "set" ? decision.trainingLoad : undefined,
+          sessionRpe:
+            decision.status === "set" ? decision.sessionRpe : undefined,
+        },
+        `strength-load ${decision.status}`,
       );
-      return;
     }
-    const result = await runLabelActivityFromPlan(
-      intervalsFetch,
-      event.athleteId,
-      activityId,
-      activity,
-    );
-    if (result.status === "labeled") {
-      await appendActivityTag(intervalsFetch, activityId, LABELED_TAG);
-    }
-    log.info(
-      "intervals/webhook",
-      {
-        ...webhookFields,
-        activityId,
-        eventId: result.eventId ?? undefined,
-        status: result.status,
-        reason: result.reason ?? undefined,
-      },
-      JSON.stringify(result),
-    );
   } catch (e) {
     console.error(
       `${logPrefix}: fan-out failed:`,
@@ -1747,6 +1796,20 @@ async function handleSettingsDisconnect(
     }
   }
 
+  // Strength-load-from-RPE is an Intervals-internal automation: it
+  // writes into Intervals, so disconnecting Intervals clears it (same
+  // re-opt-in semantics). Hevy disconnect leaves it — native Hevy and
+  // Cadence activities still arrive via Intervals either way.
+  if (provider === "intervals") {
+    const current = await getUserSettings(env.OAUTH_KV, session.userId);
+    if (current.strengthLoadFromRpe) {
+      await setUserSettings(env.OAUTH_KV, session.userId, {
+        ...current,
+        strengthLoadFromRpe: false,
+      });
+    }
+  }
+
   // Note: we leave the identity index entry in place so re-adding the same
   // provider account later links back to this user. Only the cred is removed.
   await deleteCred(env.OAUTH_KV, session.userId, provider);
@@ -1934,6 +1997,46 @@ async function handleSettingsCadenceSyncToggle(
   await setUserSettings(env.OAUTH_KV, session.userId, {
     ...current,
     cadenceStrengthSync: enabled,
+  });
+  return Response.redirect(new URL("/settings", request.url).toString(), 302);
+}
+
+// Toggles strength-load-from-RPE (UserSettings.strengthLoadFromRpe).
+// Intervals-internal automation: Intervals must be connected to change
+// it; enabling additionally requires it connected (the load is written
+// there). Disabling is always allowed. Same shape as the Cadence
+// toggle, minus the field check — native strength data is the marker,
+// checked per activity in the webhook.
+async function handleSettingsStrengthLoadToggle(
+  request: Request,
+  env: Env,
+): Promise<Response> {
+  const session = await readSession(env.OAUTH_KV, request);
+  if (!session) return Response.redirect(new URL("/login", request.url).toString(), 302);
+  if (!isFormPost(request)) return new Response("Expected form POST", { status: 415 });
+
+  const form = await request.formData();
+  const enabled = form.get("enabled") === "1";
+
+  const active = new Set(activeProviders(env).map((p) => p.name));
+  if (!active.has("intervals")) {
+    return new Response("Strength load target not enabled in this environment", { status: 400 });
+  }
+
+  const intervalsCred = await getCred(env.OAUTH_KV, session.userId, "intervals");
+  if (!intervalsCred) {
+    return renderSettingsPage(
+      env,
+      session,
+      "intervals",
+      "Connect Intervals.icu before changing its automation settings.",
+    );
+  }
+
+  const current = await getUserSettings(env.OAUTH_KV, session.userId);
+  await setUserSettings(env.OAUTH_KV, session.userId, {
+    ...current,
+    strengthLoadFromRpe: enabled,
   });
   return Response.redirect(new URL("/settings", request.url).toString(), 302);
 }
@@ -2825,6 +2928,7 @@ export function renderProviderSyncRows(
   destConnected: Record<string, boolean>,
   cadenceStrengthSync?: boolean,
   cadenceFieldExists?: boolean | null,
+  strengthLoadFromRpe?: boolean,
 ): string {
   const active = new Set(activeProviders(env).map((p) => p.name));
   const rows = syncsForSource(source).filter((s) => active.has(s.dest));
@@ -2846,8 +2950,16 @@ export function renderProviderSyncRows(
     const stateEmoji = enabled ? "🟢" : "⚪";
     const action = enabled ? "Turn off" : "Turn on";
     const nextValue = enabled ? "" : "1"; // submit flips: empty disables, "1" enables
-    const buttonLabel = `${stateEmoji} ${sync.contentLabel} → ${destLabel}`;
-    const ariaLabel = `${action} ${sync.contentLabel.toLowerCase()} sync to ${destLabel}`;
+    // Same-provider rows (intervals → intervals auto-label) aren't
+    // syncing *to* anything — drop the "→ dest" suffix (and the aria
+    // "sync to" phrasing) so the row reads as just the automation name.
+    const sameProvider = sync.dest === sync.source;
+    const buttonLabel = sameProvider
+      ? `${stateEmoji} ${sync.contentLabel}`
+      : `${stateEmoji} ${sync.contentLabel} → ${destLabel}`;
+    const ariaLabel = sameProvider
+      ? `${action} ${sync.contentLabel.toLowerCase()}`
+      : `${action} ${sync.contentLabel.toLowerCase()} sync to ${destLabel}`;
     const fieldsLine = sync.customFields && sync.customFields.length > 0
       ? `<p class="sync-fields">Custom ${destLabel} fields: ${sync.customFields.map((f) => `<code>${escape(f)}</code>`).join(", ")}</p>`
       : "";
@@ -2901,11 +3013,33 @@ export function renderProviderSyncRows(
       </form>`;
   }
 
+  // Strength-load row (Intervals card only): its own toggle, separate
+  // from auto-label above and from the Hevy sync toggles — not a
+  // registry entry (intervals→intervals is taken), same sub-option
+  // pattern as the Cadence row. Disabled when Intervals isn't
+  // connected, mirroring the registry rows.
+  let strengthLoadRow = "";
+  if (source === "intervals") {
+    const enabled = strengthLoadFromRpe === true;
+    const intervalsDisconnected = !destConnected["intervals"];
+    const stateEmoji = enabled ? "🟢" : "⚪";
+    const action = enabled ? "Turn off" : "Turn on";
+    const nextValue = enabled ? "" : "1";
+    strengthLoadRow = `
+      <form method="POST" action="/settings/strength-load-toggle" class="sync-toggle-row">
+        <input type="hidden" name="enabled" value="${nextValue}" />
+        <button type="submit" class="sync-row"${intervalsDisconnected ? " disabled" : ""} aria-label="${escape(`${action} strength load from RPE`)}">${escape(`${stateEmoji} Strength load from RPE`)}</button>
+        <p class="sync-fields">Sets training load on WeightTraining activities that arrive without one — e.g. from Intervals.icu's native Hevy integration or Cadence, which don't calculate load. Load = mean working-set RPE (warmups excluded) × duration in minutes ÷ 10; session RPE is stamped too. Never overwrites a load that's already set.</p>
+        ${intervalsDisconnected ? `<p class="sync-hint">Connect Intervals.icu to enable.</p>` : ""}
+      </form>`;
+  }
+
   return `
     <div class="sync-block">
       <p class="sync-block-label">${blockLabel}</p>
       ${rowsHtml}
       ${cadenceRow}
+      ${strengthLoadRow}
     </div>`;
 }
 
@@ -3091,6 +3225,7 @@ async function renderSettingsPage(
           destConnected,
           userSettings.cadenceStrengthSync,
           cadenceFieldExists,
+          userSettings.strengthLoadFromRpe,
         );
         const webhookBlock =
           ui.name === "hevy" && hevyWebhookToken

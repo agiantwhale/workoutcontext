@@ -34,6 +34,7 @@ import {
   specOverlaps,
   verifySpec,
 } from "./activity-labeler.js";
+import { decideStrengthLoad } from "./strength-load.js";
 import {
   bulkCreateLogEntries,
   classifyIntervalsCreateCall,
@@ -613,6 +614,63 @@ export async function runLabelActivityFromPlan(
     spec: derivation.spec,
     verification,
     warnings: derivation.warnings,
+  };
+}
+
+export type SetStrengthLoadResult = {
+  activityId: string;
+  status: "set" | "skipped";
+  reason: string | null;
+  session_rpe?: number;
+  training_load?: number;
+  previous_load?: number | null;
+  inputs?: {
+    duration_sec: number;
+    mean_rpe: number;
+    sets_counted: number;
+    sets_excluded: number;
+  };
+};
+
+// Manual strength-load fill (intervals_set_strength_load): fetch the
+// activity, run the shared decideStrengthLoad guards/math
+// (src/strength-load.ts — same core as the webhook automation and the
+// Hevy sync), write icu_training_load + icu_rpe. Domain outcomes never
+// throw; skips write nothing. Default fills only a null load; force
+// overwrites an existing one (explicit caller intent — the webhook
+// path never forces).
+export async function runSetStrengthLoad(
+  intervalsFetch: IntervalsFetch,
+  activityId: string,
+  opts?: { force?: boolean },
+): Promise<SetStrengthLoadResult> {
+  const activity = (await intervalsFetch(
+    `/activity/${enc(activityId)}`,
+  )) as Record<string, unknown>;
+  const decision = decideStrengthLoad(activity, opts);
+  if (decision.status === "skip") {
+    return { activityId, status: "skipped", reason: decision.reason };
+  }
+  await intervalsFetch(`/activity/${enc(activityId)}`, {
+    method: "PUT",
+    body: JSON.stringify({
+      icu_training_load: decision.trainingLoad,
+      icu_rpe: decision.sessionRpe,
+    }),
+  });
+  return {
+    activityId,
+    status: "set",
+    reason: null,
+    session_rpe: decision.sessionRpe,
+    training_load: decision.trainingLoad,
+    previous_load: decision.previousLoad,
+    inputs: {
+      duration_sec: decision.inputs.durationSec,
+      mean_rpe: decision.inputs.meanRpe,
+      sets_counted: decision.inputs.setsCounted,
+      sets_excluded: decision.inputs.setsExcluded,
+    },
   };
 }
 
@@ -1385,6 +1443,21 @@ export function registerIntervalsTools(
       // Shared flow (module level) — the webhook fan-out calls the same
       // function with a server-side fetch.
       return ok(await runLabelActivityFromPlan(intervalsFetch, target, activityId));
+    },
+  );
+
+
+  server.tool(
+    "intervals_set_strength_load",
+    "Calculate and fill in training load for a WeightTraining activity from its per-set RPE: session RPE is the mean of working sets (warmups and RPE-less sets excluded, rounded), load = session RPE x duration in minutes / 10 (Foster sRPE); writes icu_training_load and icu_rpe. For lifts that arrived without a load — Intervals.icu's native Hevy integration and Cadence set none — provided native strength data with RPE is on the activity. Fills only when load is unset by default; pass force to overwrite an existing load.",
+    {
+      activityId: z.string().min(1),
+      force: z.boolean().optional().describe("Overwrite an existing icu_training_load instead of skipping. Default false."),
+      athlete_id: athleteIdField,
+    },
+    async ({ activityId, force, athlete_id }) => {
+      coachTarget(athlete_id, "intervals_set_strength_load");
+      return ok(await runSetStrengthLoad(intervalsFetch, activityId, { force }));
     },
   );
 

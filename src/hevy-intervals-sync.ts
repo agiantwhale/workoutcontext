@@ -28,6 +28,10 @@ import { makeAccessTokenGetter } from "./oauth.js";
 import { createLogger, type Logger } from "./logging.js";
 import { isCadenceSyncEnabled } from "./sync-registry.js";
 import {
+  calculateSessionRpe,
+  calculateTrainingLoad,
+} from "./strength-load.js";
+import {
   cadenceDoneField,
   nativeStrengthEquals,
   renderCadenceDoneFromWorkout,
@@ -132,41 +136,9 @@ function calculateKgLifted(workout: HevyWorkout): number | null {
   return total > 0 ? Math.round(total * 1000) / 1000 : null;
 }
 
-// Average RPE across non-warmup sets, rounded to int. Returns null when
-// no working set has RPE logged — leaves Intervals's icu_rpe empty
-// rather than fabricating a 0. Warmups are excluded so a casual "rpe 2"
-// tag on an empty bar doesn't drag the session average down.
-function calculateSessionRpe(workout: HevyWorkout): number | null {
-  let sum = 0;
-  let count = 0;
-  for (const ex of workout.exercises ?? []) {
-    for (const s of ex.sets ?? []) {
-      const setType = (s.type ?? "normal").toLowerCase();
-      if (setType === "warmup") continue;
-      if (s.rpe == null) continue;
-      sum += s.rpe;
-      count++;
-    }
-  }
-  if (count === 0) return null;
-  return Math.round(sum / count);
-}
-
-// Foster sRPE → Intervals TSS-equivalent. Formula: icu_rpe (1-10) × duration
-// (minutes) / 10. Lands strength sessions on the same fitness/fatigue curve
-// as HR/power-based activities — e.g. 60min @ RPE 10 = 60 TL, comparable to
-// a TSS-60 ride. Intervals does NOT auto-fill icu_training_load for
-// WeightTraining without HR/power streams, so we populate it here from the
-// same inputs that drive Intervals's session_rpe derivation. Returns null
-// when either input is missing so the field stays empty rather than zero.
-function calculateTrainingLoad(
-  sessionRpe: number | null,
-  durationSec: number,
-): number | null {
-  if (sessionRpe == null) return null;
-  if (durationSec <= 0) return null;
-  return Math.round((sessionRpe * (durationSec / 60)) / 10);
-}
+// Session RPE + Foster sRPE load math lives in ./strength-load.js
+// (pure module, unit-tested) — shared with the webhook automation that
+// backfills load on native-Hevy/Cadence activities.
 
 // Description rendering (formatSet/renderDescription) lives in
 // ./hevy-description.js (pure module, unit-tested).
@@ -449,7 +421,7 @@ export async function syncHevyWorkoutToIntervals(
   const extId = activityExternalId(workoutId);
   const title = workoutTitle(workout);
   const kgLifted = calculateKgLifted(workout);
-  const sessionRpe = calculateSessionRpe(workout);
+  const sessionRpe = calculateSessionRpe(workout.exercises);
   const trainingLoad = calculateTrainingLoad(sessionRpe, durationSec);
   const description = renderDescription(workout, profile.imperial);
 
