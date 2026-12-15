@@ -25,8 +25,9 @@ export interface SyncDescriptor {
   source: ProviderName;
   dest: ProviderName;
   // Human-readable subject of the sync, rendered in the UI as
-  // "<contentLabel> → <Destination label>". Keep concise — it's the
-  // button text the user clicks.
+  // "<contentLabel> → <Destination label>" (same-provider rows render
+  // just "<contentLabel>"). Keep concise — it's the button text the
+  // user clicks.
   contentLabel: string;
   // Destination-side custom field names the sync writes into. Surfaced
   // in the toggle UI so users know which fields they need to create on

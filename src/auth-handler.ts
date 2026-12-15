@@ -2950,8 +2950,16 @@ export function renderProviderSyncRows(
     const stateEmoji = enabled ? "🟢" : "⚪";
     const action = enabled ? "Turn off" : "Turn on";
     const nextValue = enabled ? "" : "1"; // submit flips: empty disables, "1" enables
-    const buttonLabel = `${stateEmoji} ${sync.contentLabel} → ${destLabel}`;
-    const ariaLabel = `${action} ${sync.contentLabel.toLowerCase()} sync to ${destLabel}`;
+    // Same-provider rows (intervals → intervals auto-label) aren't
+    // syncing *to* anything — drop the "→ dest" suffix (and the aria
+    // "sync to" phrasing) so the row reads as just the automation name.
+    const sameProvider = sync.dest === sync.source;
+    const buttonLabel = sameProvider
+      ? `${stateEmoji} ${sync.contentLabel}`
+      : `${stateEmoji} ${sync.contentLabel} → ${destLabel}`;
+    const ariaLabel = sameProvider
+      ? `${action} ${sync.contentLabel.toLowerCase()}`
+      : `${action} ${sync.contentLabel.toLowerCase()} sync to ${destLabel}`;
     const fieldsLine = sync.customFields && sync.customFields.length > 0
       ? `<p class="sync-fields">Custom ${destLabel} fields: ${sync.customFields.map((f) => `<code>${escape(f)}</code>`).join(", ")}</p>`
       : "";
