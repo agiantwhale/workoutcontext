@@ -36,6 +36,13 @@ import {
 } from "./activity-labeler.js";
 import { decideStrengthLoad } from "./strength-load.js";
 import {
+  decideGearTag,
+  injectGearId,
+  parseGearMetaComment,
+  planGearId,
+  withGearMetaComment,
+} from "./gear-tag.js";
+import {
   bulkCreateLogEntries,
   classifyIntervalsCreateCall,
 } from "./create-event-logging.js";
@@ -364,10 +371,14 @@ export function attachWorkout(event: unknown): unknown {
   if (typeof e.description !== "string") return event;
   const workout = extractWorkoutFromDescription(e.description);
   const hevyRoutine = extractHevyRoutinePrescription(e.description);
-  if (!workout && !hevyRoutine) return event;
+  // Gear auto-tag target: workout meta.gear_id, or the lightweight
+  // meta comment on non-structured (e.g. race) events.
+  const gearId = planGearId(workout) ?? parseGearMetaComment(e.description);
+  if (!workout && !hevyRoutine && !gearId) return event;
   const out: Record<string, unknown> = { ...e };
   if (workout) out.workout = workout;
   if (hevyRoutine) out.hevy_routine = hevyRoutine;
+  if (gearId) out.gear_id = gearId;
   return out;
 }
 
@@ -672,6 +683,89 @@ export async function runSetStrengthLoad(
       sets_counted: decision.inputs.setsCounted,
       sets_excluded: decision.inputs.setsExcluded,
     },
+  };
+}
+
+export type TagActivityGearResult = {
+  activityId: string;
+  eventId: string | number | null;
+  status: "set" | "skipped" | "error";
+  reason: string | null;
+  gear_id: string | null;
+  previous_gear_id?: string | null;
+};
+
+// Gear auto-tag flow: activity -> paired event -> stored structured
+// workout JSON -> meta.gear_id -> PUT {gear:{id}} when it differs.
+// Shared by the webhook automation (own toggle, independent of
+// auto-label) and the manual tool. Domain outcomes never throw; a
+// rejected gear write (e.g. gear deleted since planning) returns
+// status "error" with the upstream message instead of failing the
+// fan-out.
+export async function runTagActivityGearFromPlan(
+  intervalsFetch: IntervalsFetch,
+  athleteId: string,
+  activityId: string,
+  preFetchedActivity?: Record<string, unknown>,
+): Promise<TagActivityGearResult> {
+  const activity =
+    preFetchedActivity ??
+    ((await intervalsFetch(
+      `/activity/${enc(activityId)}`,
+    )) as Record<string, unknown>);
+  const eventId = activity.paired_event_id;
+  if (typeof eventId !== "number" && typeof eventId !== "string") {
+    return {
+      activityId,
+      eventId: null,
+      status: "skipped",
+      reason: "no_linked_plan",
+      gear_id: null,
+    };
+  }
+  const event = attachWorkout(
+    await intervalsFetch(`/athlete/${enc(athleteId)}/events/${enc(eventId)}`),
+  ) as Record<string, unknown>;
+  const workout = event.workout as StoredWorkoutJson | undefined;
+  // Race/non-structured events carry gear in the meta comment
+  // (attachWorkout surfaces it as gear_id); structured plans carry
+  // meta.gear_id in the workout JSON. Either is the plan's gear.
+  const decision = workout
+    ? decideGearTag(activity, workout)
+    : decideGearTag(activity, {
+        meta: { gear_id: event.gear_id },
+      });
+  if (decision.status === "skip") {
+    return {
+      activityId,
+      eventId,
+      status: "skipped",
+      reason: decision.reason,
+      gear_id: decision.gearId,
+    };
+  }
+  try {
+    await intervalsFetch(`/activity/${enc(activityId)}`, {
+      method: "PUT",
+      body: JSON.stringify({ gear: { id: decision.gearId } }),
+    });
+  } catch (e) {
+    return {
+      activityId,
+      eventId,
+      status: "error",
+      reason: e instanceof Error ? e.message : String(e),
+      gear_id: decision.gearId,
+      previous_gear_id: decision.previousGearId,
+    };
+  }
+  return {
+    activityId,
+    eventId,
+    status: "set",
+    reason: null,
+    gear_id: decision.gearId,
+    previous_gear_id: decision.previousGearId,
   };
 }
 
@@ -1463,6 +1557,16 @@ export function registerIntervalsTools(
   );
 
   server.tool(
+    "intervals_tag_activity_gear_from_plan",
+    "Tag an activity with the gear named in its linked planned workout: when the stored structured workout JSON carries meta.gear_id (an Intervals gear id from intervals_list_gear, set at planning time), write it to the activity's gear, overwriting whatever the watch or sync assigned. Skips when there is no linked structured plan, no meta.gear_id, or the activity already carries that gear. The Settings 'Auto-tag activity gear' automation runs this automatically on upload; this tool is the manual/backfill path.",
+    { activityId: z.string().min(1), athlete_id: athleteIdField },
+    async ({ activityId, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_tag_activity_gear_from_plan");
+      return ok(await runTagActivityGearFromPlan(intervalsFetch, target, activityId));
+    },
+  );
+
+  server.tool(
     "intervals_delete_activity_intervals",
     "Delete a set of intervals from an activity.",
     {
@@ -2057,6 +2161,13 @@ export function registerIntervalsTools(
       .describe(
         "Structured workout as JSON (manual steps). Legacy escape hatch: prefer the `workout` JSON param or DSL in `description`. Manual steps store fine but render the chart empty (no computed metrics), and sending workout_doc.steps on UPDATE silently drops them. Match the target metric to workout_order (POWER_HR_PACE → power_zone, HR_POWER_PACE → hr_zone, PACE_HR_POWER → pace_zone).",
       ),
+    gear_id: z
+      .string()
+      .regex(/^\d+$/, "gear_id must be a numeric Intervals gear id (see intervals_list_gear)")
+      .optional()
+      .describe(
+        "Gear the paired activity should be tagged with on arrival (numeric Intervals gear id from intervals_list_gear) — applied by the Settings 'Auto-tag activity gear' automation or intervals_tag_activity_gear_from_plan. With `workout` it is stored as meta.gear_id; on race and other non-structured events (which reject workout JSON) it is stored as a meta comment in the description. This is the way to name race-day shoes on a RACE_A/B/C event.",
+      ),
   };
 
   // Structured-workout JSON params (issue #164). Accepted as free-form JSON
@@ -2072,7 +2183,7 @@ export function registerIntervalsTools(
         "PREFERRED for planned Run / Ride / Workout events: structured workout as JSON (v1). The server validates it, renders DSL into `description`, stores the JSON in an HTML comment, and re-fetches to verify duration/distance/step-count (mismatch = error); `meta.planned_load` is applied with a follow-up update. Mutually exclusive with `description` and `workout_doc`. " +
           "Rejected on race events (RACE_A, RACE_B, RACE_C) — Intervals does not parse workouts on race events; pass the workout as a raw DSL `description` instead. " +
           "Durations render in whole seconds — fractional durations round to the nearest second (2.5m renders as 150s, 90.5s as 91s). " +
-          "Shape: {version: 1, sport, target_metric: 'power'|'hr'|'pace', sections: [{name, repeat?, steps: [{distance: {mi|km|m} | duration: {minutes|seconds|hours}, target, secondary_target?, type?: 'work'|'recovery', label?, cadence?}]}], meta?: {planned_load?}}. " +
+          "Shape: {version: 1, sport, target_metric: 'power'|'hr'|'pace', sections: [{name, repeat?, steps: [{distance: {mi|km|m} | duration: {minutes|seconds|hours}, target, secondary_target?, type?: 'work'|'recovery', label?, cadence?}]}], meta?: {planned_load?, gear_id?}}. meta.gear_id (numeric Intervals gear id from intervals_list_gear) names the gear the paired activity should be tagged with on arrival — applied by the Settings 'Auto-tag activity gear' automation or intervals_tag_activity_gear_from_plan. " +
           "Targets (one metric per workout): {zone: n|[lo,hi]|'SS'}, {pct: n|[lo,hi], pct_of?: 'lthr'|'max'}, {watts: n|[lo,hi]}, {pace: 'm:ss/mi'|'m:ss/km'|[a,b]}, {ramp: {from: {pct: n}|{watts: n}, to: {pct: n}|{watts: n}}} — e.g. {ramp: {from: {pct: 50}, to: {pct: 75}}}. Ramp ends are objects, never bare numbers; each end exactly one of pct/watts, single values (not ranges), both ends the same kind. No absolute BPM target (the DSL has none, use % LTHR / % MaxHR). " +
           "Secondary target (pace only): {pace_pct: n|[lo,hi]} or {pace_zone: n|[lo,hi]} on a step, alongside a power/HR primary — Intervals derives the step duration from the pace, e.g. {target: {pct: [65, 80]}, secondary_target: {pace_pct: 75}} renders '- 12mi 65-80% 75% Pace'. Requires target_metric 'power'|'hr'; not with a pace or ramp primary. Only one target reaches a watch, so the secondary fixes Intervals' duration/load, not watch guidance. " +
           "`type` defaults: Warmup/Cooldown → recovery; repeat first step → work, rest → recovery. `label` renders inline unless it contains {n} (repeat iteration, comment-only). " +
@@ -2183,9 +2294,29 @@ export function registerIntervalsTools(
         caption,
         hevy_routine_id: hevyRoutineIdRaw,
         cadence_strength: cadenceStrengthRaw,
+        gear_id: gearId,
         athlete_id,
         ...rest
       } = input;
+      // gear_id param: with a structured workout it becomes
+      // meta.gear_id; otherwise (race events reject workout JSON) it
+      // rides as a meta comment in the description.
+      let workoutWithGear = workoutRaw;
+      if (gearId !== undefined && workoutRaw !== undefined) {
+        const injected = injectGearId(
+          coerceWorkoutParam(workoutRaw, "workout"),
+          gearId,
+        );
+        if (!injected) {
+          throw workoutError(
+            "WORKOUT_VALIDATION",
+            "gear_id conflicts with workout.meta.gear_id.",
+            { gear_id: gearId },
+            "Pass the gear in one place only.",
+          );
+        }
+        workoutWithGear = injected;
+      }
       const target = coachTarget(athlete_id, "intervals_create_event");
       // Race/TARGET events require a sport type (Intervals 422s
       // otherwise). hevy_routine_id and workout.sport default the type,
@@ -2284,7 +2415,13 @@ export function registerIntervalsTools(
         const payload: Record<string, unknown> = {
           ...rest,
           type: rest.type ?? "WeightTraining",
-          description: cadence ? `${description}\n\n${cadence.comment}` : description,
+          description: [
+            description,
+            cadence?.comment,
+            gearId ? withGearMetaComment(undefined, gearId) : undefined,
+          ]
+            .filter(Boolean)
+            .join("\n\n"),
           external_id: rest.external_id ?? `hevy-${routineId}`,
         };
         const created = (await intervalsFetchWorkout(
@@ -2326,14 +2463,19 @@ export function registerIntervalsTools(
           loadCadenceMap: opts?.loadCadenceMap,
           prescription: null,
         });
+        const plainDescription = [
+          gearId
+            ? withGearMetaComment(rest.description, gearId)
+            : rest.description,
+          cadence?.comment,
+        ]
+          .filter(Boolean)
+          .join("\n\n");
         const data = await intervalsFetch(`/athlete/${target}/events`, {
           method: "POST",
           body: JSON.stringify(
-            cadence
-              ? {
-                  ...rest,
-                  description: `${rest.description ?? ""}${rest.description ? "\n\n" : ""}${cadence.comment}`,
-                }
+            plainDescription
+              ? { ...rest, description: plainDescription }
               : rest,
           ),
         });
@@ -2390,7 +2532,7 @@ export function registerIntervalsTools(
       // rejects — lift it out and use it when no separate caption was passed
       // (Nov 18, 2026: feeding get_event output back into create failed).
       const lifted = liftCaptionFromWorkout(
-        coerceWorkoutParam(workoutRaw, "workout"),
+        coerceWorkoutParam(workoutWithGear, "workout"),
       );
       const parsed = parseWorkoutJson(lifted.workout);
       const captionToUse = caption ?? lifted.caption;
@@ -2545,6 +2687,7 @@ export function registerIntervalsTools(
         workout: workoutRaw,
         workout_patch: patchRaw,
         caption,
+        gear_id: gearId,
         ...rest
       } = input;
       if (
@@ -2552,8 +2695,36 @@ export function registerIntervalsTools(
         patchRaw === undefined &&
         caption === undefined
       ) {
+        // gear_id on a plain update: set/replace the meta comment in
+        // the description (fetching the current one when the caller
+        // didn't pass a new description, so prose survives).
+        let body: Record<string, unknown> = rest;
+        if (gearId !== undefined) {
+          let description = rest.description;
+          if (description === undefined) {
+            const current = (await intervalsFetch(
+              `/athlete/${target}/events/${enc(eventId)}`,
+            )) as Record<string, unknown>;
+            // A structured plan carries gear in meta.gear_id — a
+            // description write would wipe the workout. Direct the
+            // caller to workout_patch instead.
+            if (extractWorkoutFromDescription(current.description)) {
+              throw workoutError(
+                "WORKOUT_VALIDATION",
+                "This event has a structured workout; gear_id cannot ride a description update (it would wipe the workout).",
+                { event_id: eventId },
+                "Pass workout_patch {meta: {gear_id: \"...\"}} instead.",
+              );
+            }
+            description =
+              typeof current.description === "string"
+                ? current.description
+                : undefined;
+          }
+          body = { ...rest, description: withGearMetaComment(description, gearId) };
+        }
         const data = await intervalsFetch(`/athlete/${target}/events/${enc(eventId)}`,
-          { method: "PUT", body: JSON.stringify(rest) },
+          { method: "PUT", body: JSON.stringify(body) },
         );
         return ok(data);
       }
@@ -2614,8 +2785,24 @@ export function registerIntervalsTools(
       let stored: StoredWorkoutJson;
       let captionToUse = caption;
       if (workoutRaw !== undefined) {
+        let workoutInput: unknown = workoutRaw;
+        if (gearId !== undefined) {
+          const injected = injectGearId(
+            coerceWorkoutParam(workoutRaw, "workout"),
+            gearId,
+          );
+          if (!injected) {
+            throw workoutError(
+              "WORKOUT_VALIDATION",
+              "gear_id conflicts with workout.meta.gear_id.",
+              { gear_id: gearId },
+              "Pass the gear in one place only.",
+            );
+          }
+          workoutInput = injected;
+        }
         const lifted = liftCaptionFromWorkout(
-          coerceWorkoutParam(workoutRaw, "workout"),
+          coerceWorkoutParam(workoutInput, "workout"),
         );
         const parsed = parseWorkoutJson(lifted.workout);
         stored = normalizeWorkout(parsed);
@@ -2632,7 +2819,10 @@ export function registerIntervalsTools(
         }
         const merged = applyWorkoutPatch(
           prevStored,
-          coerceWorkoutParam(patchRaw, "workout_patch"),
+          gearId !== undefined
+            ? { ...(coerceWorkoutParam(patchRaw, "workout_patch") as Record<string, unknown>),
+                meta: { ...(((coerceWorkoutParam(patchRaw, "workout_patch") as Record<string, unknown>).meta as Record<string, unknown> | undefined) ?? {}), gear_id: gearId } }
+            : coerceWorkoutParam(patchRaw, "workout_patch"),
         );
         const mergedParsed = storedWorkoutJsonSchema.safeParse(merged);
         if (!mergedParsed.success) {
@@ -2659,6 +2849,9 @@ export function registerIntervalsTools(
         // race event just like a fresh workout would.
         assertStructuredWorkoutAllowedForCategory(rest.category);
         stored = normalizeWorkout(prevStored);
+        if (gearId !== undefined) {
+          stored = { ...stored, meta: { ...stored.meta, gear_id: gearId } };
+        }
       }
       if (captionToUse === undefined) captionToUse = stored.caption;
       if (
@@ -2969,6 +3162,7 @@ export function registerIntervalsTools(
       for (const [i, e] of events.entries()) {
         const ev = e as Record<string, unknown>;
         const workoutRaw = ev.workout;
+        const gearId = ev.gear_id as string | undefined;
         const caption = ev.caption;
         const patchRaw = ev.workout_patch;
         const hevyRoutineIdRaw = ev.hevy_routine_id;
@@ -3095,12 +3289,15 @@ export function registerIntervalsTools(
             const payload: Record<string, unknown> = {
               ...ev,
               type: ev.type ?? "WeightTraining",
-              description,
+              description: gearId
+                ? withGearMetaComment(description, gearId)
+                : description,
               external_id: ev.external_id ?? `hevy-${routineId}`,
             };
             delete payload.hevy_routine_id;
             delete payload.workout;
             delete payload.caption;
+            delete payload.gear_id;
             prepared.push({
               index: i,
               payload,
@@ -3114,7 +3311,15 @@ export function registerIntervalsTools(
             caption === undefined &&
             patchRaw === undefined
           ) {
-            prepared.push({ index: i, payload: ev });
+            const payload = { ...ev };
+            delete payload.gear_id;
+            if (gearId) {
+              payload.description = withGearMetaComment(
+                ev.description as string | undefined,
+                gearId,
+              );
+            }
+            prepared.push({ index: i, payload });
             continue;
           }
           if (patchRaw !== undefined) {
@@ -3156,8 +3361,24 @@ export function registerIntervalsTools(
           assertStructuredWorkoutAllowedForCategory(
             ev.category as string | undefined,
           );
+          let bulkWorkout: unknown = workoutRaw;
+          if (gearId !== undefined) {
+            const injected = injectGearId(
+              coerceWorkoutParam(workoutRaw, "workout"),
+              gearId,
+            );
+            if (!injected) {
+              throw workoutError(
+                "WORKOUT_VALIDATION",
+                "gear_id conflicts with workout.meta.gear_id.",
+                { index: i, gear_id: gearId },
+                "Pass the gear in one place only.",
+              );
+            }
+            bulkWorkout = injected;
+          }
           const lifted = liftCaptionFromWorkout(
-            coerceWorkoutParam(workoutRaw, "workout"),
+            coerceWorkoutParam(bulkWorkout, "workout"),
           );
           const parsed = parseWorkoutJson(lifted.workout);
           if (

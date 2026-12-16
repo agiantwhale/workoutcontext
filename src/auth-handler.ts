@@ -47,6 +47,7 @@ import {
   createIntervalsFetch,
   hasActivityTag,
   runLabelActivityFromPlan,
+  runTagActivityGearFromPlan,
 } from "./intervals.js";
 import {
   extractActivityId,
@@ -65,6 +66,7 @@ import { decideStrengthLoad } from "./strength-load.js";
 import { subscribeHevyWebhook, unsubscribeHevyWebhook } from "./hevy-webhook.js";
 import {
   DEFAULT_SYNCS,
+  isAutoTagGearEnabled,
   isStrengthLoadFromRpeEnabled,
   isSyncEnabled,
   lapSettingsOffSports,
@@ -218,6 +220,9 @@ export const AuthHandler = {
     }
     if (url.pathname === "/settings/strength-load-toggle" && request.method === "POST") {
       return handleSettingsStrengthLoadToggle(request, env);
+    }
+    if (url.pathname === "/settings/gear-tag-toggle" && request.method === "POST") {
+      return handleSettingsGearTagToggle(request, env);
     }
     if (url.pathname === "/settings/hevy/rotate-webhook-token" && request.method === "POST") {
       return handleHevyRotateWebhookToken(request, env);
@@ -1433,7 +1438,8 @@ async function handleIntervalsActivityEvent(
     const settings = await getUserSettings(env.OAUTH_KV, userId);
     const autoLabelEnabled = isSyncEnabled(settings.syncs, "intervals", "intervals");
     const strengthLoadEnabled = isStrengthLoadFromRpeEnabled(settings);
-    if (!autoLabelEnabled && !strengthLoadEnabled) {
+    const gearTagEnabled = isAutoTagGearEnabled(settings);
+    if (!autoLabelEnabled && !strengthLoadEnabled && !gearTagEnabled) {
       log.info("intervals/webhook", webhookFields, "automations disabled in settings, skipping");
       return;
     }
@@ -1554,6 +1560,31 @@ async function handleIntervalsActivityEvent(
             decision.status === "set" ? decision.sessionRpe : undefined,
         },
         `strength-load ${decision.status}`,
+      );
+    }
+    if (gearTagEnabled) {
+      // Tag the activity with meta.gear_id from its paired plan,
+      // independent of auto-label. Idempotency is the gear match
+      // itself (already_set skips), so the UPDATED event our own PUT
+      // fires no-ops; no tag needed. Runs even when labeling skipped
+      // or aborted — gear correctness doesn't depend on lap counts.
+      const result = await runTagActivityGearFromPlan(
+        intervalsFetch,
+        event.athleteId,
+        activityId,
+        activity,
+      );
+      log.info(
+        "intervals/webhook",
+        {
+          ...webhookFields,
+          activityId,
+          eventId: result.eventId ?? undefined,
+          status: result.status,
+          reason: result.reason ?? undefined,
+          gearId: result.gear_id ?? undefined,
+        },
+        `gear-tag ${result.status}`,
       );
     }
   } catch (e) {
@@ -1803,10 +1834,11 @@ async function handleSettingsDisconnect(
   // Cadence activities still arrive via Intervals either way.
   if (provider === "intervals") {
     const current = await getUserSettings(env.OAUTH_KV, session.userId);
-    if (current.strengthLoadFromRpe) {
+    if (current.strengthLoadFromRpe || current.autoTagGear) {
       await setUserSettings(env.OAUTH_KV, session.userId, {
         ...current,
         strengthLoadFromRpe: false,
+        autoTagGear: false,
       });
     }
   }
@@ -2030,15 +2062,16 @@ async function handleSettingsCadenceSyncToggle(
   return Response.redirect(new URL("/settings", request.url).toString(), 302);
 }
 
-// Toggles strength-load-from-RPE (UserSettings.strengthLoadFromRpe).
-// Intervals-internal automation: Intervals must be connected to change
-// it; enabling additionally requires it connected (the load is written
-// there). Disabling is always allowed. Same shape as the Cadence
-// toggle, minus the field check — native strength data is the marker,
-// checked per activity in the webhook.
-async function handleSettingsStrengthLoadToggle(
+// Toggles an Intervals-internal automation boolean (strength-load-
+// from-RPE, gear auto-tag). Intervals must be connected to change it;
+// disabling is always allowed once connected. Same shape as the
+// Cadence toggle, minus the field check — eligibility is checked per
+// activity in the webhook.
+async function handleSettingsIntervalsAutomationToggle(
   request: Request,
   env: Env,
+  key: "strengthLoadFromRpe" | "autoTagGear",
+  label: string,
 ): Promise<Response> {
   const session = await readSession(env.OAUTH_KV, request);
   if (!session) return Response.redirect(new URL("/login", request.url).toString(), 302);
@@ -2049,7 +2082,7 @@ async function handleSettingsStrengthLoadToggle(
 
   const active = new Set(activeProviders(env).map((p) => p.name));
   if (!active.has("intervals")) {
-    return new Response("Strength load target not enabled in this environment", { status: 400 });
+    return new Response(`${label} target not enabled in this environment`, { status: 400 });
   }
 
   const intervalsCred = await getCred(env.OAUTH_KV, session.userId, "intervals");
@@ -2065,9 +2098,21 @@ async function handleSettingsStrengthLoadToggle(
   const current = await getUserSettings(env.OAUTH_KV, session.userId);
   await setUserSettings(env.OAUTH_KV, session.userId, {
     ...current,
-    strengthLoadFromRpe: enabled,
+    [key]: enabled,
   });
   return Response.redirect(new URL("/settings", request.url).toString(), 302);
+}
+
+function handleSettingsStrengthLoadToggle(request: Request, env: Env) {
+  return handleSettingsIntervalsAutomationToggle(
+    request, env, "strengthLoadFromRpe", "Strength load",
+  );
+}
+
+function handleSettingsGearTagToggle(request: Request, env: Env) {
+  return handleSettingsIntervalsAutomationToggle(
+    request, env, "autoTagGear", "Gear auto-tag",
+  );
 }
 
 // === Account deletion =======================================================
@@ -2959,6 +3004,7 @@ export function renderProviderSyncRows(
   cadenceFieldExists?: boolean | null,
   strengthLoadFromRpe?: boolean,
   lapSettingsOff?: string[] | null,
+  autoTagGear?: boolean,
 ): string {
   const active = new Set(activeProviders(env).map((p) => p.name));
   const rows = syncsForSource(source).filter((s) => active.has(s.dest));
@@ -3072,11 +3118,31 @@ export function renderProviderSyncRows(
       </form>`;
   }
 
+
+  // Gear-tag row (Intervals card only): its own toggle, independent
+  // of auto-label — same sub-option pattern as strength-load.
+  let gearTagRow = "";
+  if (source === "intervals") {
+    const enabled = autoTagGear === true;
+    const intervalsDisconnected = !destConnected["intervals"];
+    const stateEmoji = enabled ? "🟢" : "⚪";
+    const action = enabled ? "Turn off" : "Turn on";
+    const nextValue = enabled ? "" : "1";
+    gearTagRow = `
+      <form method="POST" action="/settings/gear-tag-toggle" class="sync-toggle-row">
+        <input type="hidden" name="enabled" value="${nextValue}" />
+        <button type="submit" class="sync-row"${intervalsDisconnected ? " disabled" : ""} aria-label="${escape(`${action} auto-tag activity gear`)}">${escape(`${stateEmoji} Auto-tag activity gear`)}</button>
+        <p class="sync-fields">Tags an arriving activity with the gear named in its planned workout (meta.gear_id in the structured workout JSON, set by your assistant at planning time — e.g. race shoes on race day, trainers on easy days), overwriting the gear the watch or sync assigned. Plans without a gear id are left alone.</p>
+        ${intervalsDisconnected ? `<p class="sync-hint">Connect Intervals.icu to enable.</p>` : ""}
+      </form>`;
+  }
+
   return `
     <div class="sync-block">
       <p class="sync-block-label">${blockLabel}</p>
       ${rowsHtml}
       ${cadenceRow}
+      ${gearTagRow}
       ${strengthLoadRow}
     </div>`;
 }
@@ -3272,6 +3338,7 @@ async function renderSettingsPage(
           cadenceFieldExists,
           userSettings.strengthLoadFromRpe,
           lapSettingsOff,
+          userSettings.autoTagGear,
         );
         const webhookBlock =
           ui.name === "hevy" && hevyWebhookToken

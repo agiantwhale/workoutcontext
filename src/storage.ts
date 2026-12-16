@@ -221,6 +221,15 @@ export interface UserSettings {
   // card's Automations block.
   strengthLoadFromRpe?: boolean;
 
+  // Gear auto-tag: when true, the Intervals webhook fan-out tags an
+  // arriving activity with meta.gear_id from its paired planned
+  // workout's structured JSON, overwriting the watch/sync-assigned
+  // gear. Independent of auto-label (own toggle, own row). Default
+  // off for everyone: it overwrites user-visible gear assignment, so
+  // opt-in like strength-load. Not a registry entry for the same
+  // intervals→intervals reason.
+  autoTagGear?: boolean;
+
   // Opaque per-user secret pasted into Hevy's webhook settings page as
   // the Authorization header value. Hevy POSTs to /webhooks/hevy with
   // this header; the worker reverse-resolves it to a userId. Generated
