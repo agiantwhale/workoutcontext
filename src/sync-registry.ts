@@ -185,6 +185,16 @@ export function isStrengthLoadFromRpeEnabled(settings:
   return settings?.strengthLoadFromRpe === true;
 }
 
+// Gear auto-tag: webhook automation inside Intervals, independent of
+// auto-label — own UserSettings boolean for the same registry reason.
+// Default off.
+export function isAutoTagGearEnabled(settings:
+  | { autoTagGear?: boolean }
+  | undefined,
+): boolean {
+  return settings?.autoTagGear === true;
+}
+
 // Lookup is by (source, dest) since the pair is unique within the registry.
 // Returns undefined when the pair isn't registered — POST handler treats
 // that as "reject the request" (don't persist arbitrary keys).

@@ -424,7 +424,18 @@ export const workoutJsonSchema = z
     target_metric: z.enum(TARGET_METRICS),
     sections: z.array(workoutSectionSchema).min(1),
     meta: z
-      .object({ planned_load: z.number().int().positive().optional() })
+      .object({
+        planned_load: z.number().int().positive().optional(),
+        // Gear auto-tag: Intervals gear id (from intervals_list_gear)
+        // the paired activity should be tagged with when it arrives,
+        // applied by the gear-tag automation / tool. Numeric string —
+        // Intervals gear ids are numeric; a Strava-style "g123" id is
+        // rejected here instead of 422ing at tag time.
+        gear_id: z
+          .string()
+          .regex(/^\d+$/, "gear_id must be a numeric Intervals gear id (see intervals_list_gear)")
+          .optional(),
+      })
       .passthrough()
       .optional(),
   })

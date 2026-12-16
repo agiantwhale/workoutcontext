@@ -35,6 +35,7 @@ import {
   verifySpec,
 } from "./activity-labeler.js";
 import { decideStrengthLoad } from "./strength-load.js";
+import { decideGearTag } from "./gear-tag.js";
 import {
   bulkCreateLogEntries,
   classifyIntervalsCreateCall,
@@ -672,6 +673,91 @@ export async function runSetStrengthLoad(
       sets_counted: decision.inputs.setsCounted,
       sets_excluded: decision.inputs.setsExcluded,
     },
+  };
+}
+
+export type TagActivityGearResult = {
+  activityId: string;
+  eventId: string | number | null;
+  status: "set" | "skipped" | "error";
+  reason: string | null;
+  gear_id: string | null;
+  previous_gear_id?: string | null;
+};
+
+// Gear auto-tag flow: activity -> paired event -> stored structured
+// workout JSON -> meta.gear_id -> PUT {gear:{id}} when it differs.
+// Shared by the webhook automation (own toggle, independent of
+// auto-label) and the manual tool. Domain outcomes never throw; a
+// rejected gear write (e.g. gear deleted since planning) returns
+// status "error" with the upstream message instead of failing the
+// fan-out.
+export async function runTagActivityGearFromPlan(
+  intervalsFetch: IntervalsFetch,
+  athleteId: string,
+  activityId: string,
+  preFetchedActivity?: Record<string, unknown>,
+): Promise<TagActivityGearResult> {
+  const activity =
+    preFetchedActivity ??
+    ((await intervalsFetch(
+      `/activity/${enc(activityId)}`,
+    )) as Record<string, unknown>);
+  const eventId = activity.paired_event_id;
+  if (typeof eventId !== "number" && typeof eventId !== "string") {
+    return {
+      activityId,
+      eventId: null,
+      status: "skipped",
+      reason: "no_linked_plan",
+      gear_id: null,
+    };
+  }
+  const event = attachWorkout(
+    await intervalsFetch(`/athlete/${enc(athleteId)}/events/${enc(eventId)}`),
+  ) as Record<string, unknown>;
+  const workout = event.workout as StoredWorkoutJson | undefined;
+  if (!workout) {
+    return {
+      activityId,
+      eventId,
+      status: "skipped",
+      reason: "plan_not_structured",
+      gear_id: null,
+    };
+  }
+  const decision = decideGearTag(activity, workout);
+  if (decision.status === "skip") {
+    return {
+      activityId,
+      eventId,
+      status: "skipped",
+      reason: decision.reason,
+      gear_id: decision.gearId,
+    };
+  }
+  try {
+    await intervalsFetch(`/activity/${enc(activityId)}`, {
+      method: "PUT",
+      body: JSON.stringify({ gear: { id: decision.gearId } }),
+    });
+  } catch (e) {
+    return {
+      activityId,
+      eventId,
+      status: "error",
+      reason: e instanceof Error ? e.message : String(e),
+      gear_id: decision.gearId,
+      previous_gear_id: decision.previousGearId,
+    };
+  }
+  return {
+    activityId,
+    eventId,
+    status: "set",
+    reason: null,
+    gear_id: decision.gearId,
+    previous_gear_id: decision.previousGearId,
   };
 }
 
@@ -1463,6 +1549,16 @@ export function registerIntervalsTools(
   );
 
   server.tool(
+    "intervals_tag_activity_gear_from_plan",
+    "Tag an activity with the gear named in its linked planned workout: when the stored structured workout JSON carries meta.gear_id (an Intervals gear id from intervals_list_gear, set at planning time), write it to the activity's gear, overwriting whatever the watch or sync assigned. Skips when there is no linked structured plan, no meta.gear_id, or the activity already carries that gear. The Settings 'Auto-tag activity gear' automation runs this automatically on upload; this tool is the manual/backfill path.",
+    { activityId: z.string().min(1), athlete_id: athleteIdField },
+    async ({ activityId, athlete_id }) => {
+      const target = coachTarget(athlete_id, "intervals_tag_activity_gear_from_plan");
+      return ok(await runTagActivityGearFromPlan(intervalsFetch, target, activityId));
+    },
+  );
+
+  server.tool(
     "intervals_delete_activity_intervals",
     "Delete a set of intervals from an activity.",
     {
@@ -2072,7 +2168,7 @@ export function registerIntervalsTools(
         "PREFERRED for planned Run / Ride / Workout events: structured workout as JSON (v1). The server validates it, renders DSL into `description`, stores the JSON in an HTML comment, and re-fetches to verify duration/distance/step-count (mismatch = error); `meta.planned_load` is applied with a follow-up update. Mutually exclusive with `description` and `workout_doc`. " +
           "Rejected on race events (RACE_A, RACE_B, RACE_C) — Intervals does not parse workouts on race events; pass the workout as a raw DSL `description` instead. " +
           "Durations render in whole seconds — fractional durations round to the nearest second (2.5m renders as 150s, 90.5s as 91s). " +
-          "Shape: {version: 1, sport, target_metric: 'power'|'hr'|'pace', sections: [{name, repeat?, steps: [{distance: {mi|km|m} | duration: {minutes|seconds|hours}, target, secondary_target?, type?: 'work'|'recovery', label?, cadence?}]}], meta?: {planned_load?}}. " +
+          "Shape: {version: 1, sport, target_metric: 'power'|'hr'|'pace', sections: [{name, repeat?, steps: [{distance: {mi|km|m} | duration: {minutes|seconds|hours}, target, secondary_target?, type?: 'work'|'recovery', label?, cadence?}]}], meta?: {planned_load?, gear_id?}}. meta.gear_id (numeric Intervals gear id from intervals_list_gear) names the gear the paired activity should be tagged with on arrival — applied by the Settings 'Auto-tag activity gear' automation or intervals_tag_activity_gear_from_plan. " +
           "Targets (one metric per workout): {zone: n|[lo,hi]|'SS'}, {pct: n|[lo,hi], pct_of?: 'lthr'|'max'}, {watts: n|[lo,hi]}, {pace: 'm:ss/mi'|'m:ss/km'|[a,b]}, {ramp: {from: {pct: n}|{watts: n}, to: {pct: n}|{watts: n}}} — e.g. {ramp: {from: {pct: 50}, to: {pct: 75}}}. Ramp ends are objects, never bare numbers; each end exactly one of pct/watts, single values (not ranges), both ends the same kind. No absolute BPM target (the DSL has none, use % LTHR / % MaxHR). " +
           "Secondary target (pace only): {pace_pct: n|[lo,hi]} or {pace_zone: n|[lo,hi]} on a step, alongside a power/HR primary — Intervals derives the step duration from the pace, e.g. {target: {pct: [65, 80]}, secondary_target: {pace_pct: 75}} renders '- 12mi 65-80% 75% Pace'. Requires target_metric 'power'|'hr'; not with a pace or ramp primary. Only one target reaches a watch, so the secondary fixes Intervals' duration/load, not watch guidance. " +
           "`type` defaults: Warmup/Cooldown → recovery; repeat first step → work, rest → recovery. `label` renders inline unless it contains {n} (repeat iteration, comment-only). " +
