@@ -686,6 +686,41 @@ export async function runSetStrengthLoad(
   };
 }
 
+
+// Gear-existence validation on event write: a planned gear_id that
+// doesn't exist would only fail weeks later at tag time, silently.
+// Check it against the target athlete's gear list (coach targets
+// check the coached athlete). Fail open on a flaky list fetch, same
+// as the activity-update gear guard.
+async function assertGearIdExists(
+  intervalsFetch: IntervalsFetch,
+  athleteId: string,
+  gearId: string,
+): Promise<void> {
+  let gearList: unknown;
+  try {
+    gearList = await intervalsFetch(`/athlete/${enc(athleteId)}/gear`);
+  } catch {
+    return;
+  }
+  if (!Array.isArray(gearList)) return;
+  const known = gearList.map((g) => {
+    const rec = g as Record<string, unknown> | null;
+    return { id: String(rec?.id ?? ""), name: rec?.name };
+  });
+  if (!known.some((g) => g.id === gearId)) {
+    throw workoutError(
+      "WORKOUT_VALIDATION",
+      `gear_id "${gearId}" is not in the athlete's gear list.`,
+      {
+        gear_id: gearId,
+        known_gear: known.map((g) => `${g.id} ${g.name ?? ""}`.trim()),
+      },
+      "Use an id from intervals_list_gear.",
+    );
+  }
+}
+
 export type TagActivityGearResult = {
   activityId: string;
   eventId: string | number | null;
@@ -2317,7 +2352,15 @@ export function registerIntervalsTools(
         }
         workoutWithGear = injected;
       }
+      const effectiveGearId =
+        gearId ??
+        (workoutRaw !== undefined
+          ? planGearId(coerceWorkoutParam(workoutRaw, "workout"))
+          : null);
       const target = coachTarget(athlete_id, "intervals_create_event");
+      if (effectiveGearId) {
+        await assertGearIdExists(intervalsFetch, target, effectiveGearId);
+      }
       // Race/TARGET events require a sport type (Intervals 422s
       // otherwise). hevy_routine_id and workout.sport default the type,
       // so only reject when nothing will supply one.
@@ -2690,6 +2733,16 @@ export function registerIntervalsTools(
         gear_id: gearId,
         ...rest
       } = input;
+      const updateGearId =
+        gearId ??
+        (workoutRaw !== undefined
+          ? planGearId(coerceWorkoutParam(workoutRaw, "workout"))
+          : patchRaw !== undefined
+            ? planGearId(coerceWorkoutParam(patchRaw, "workout_patch"))
+            : null);
+      if (updateGearId) {
+        await assertGearIdExists(intervalsFetch, target, updateGearId);
+      }
       if (
         workoutRaw === undefined &&
         patchRaw === undefined &&
@@ -3158,11 +3211,17 @@ export function registerIntervalsTools(
       };
       const prepared: PreparedEvent[] = [];
       const validationErrors: { index: number; error: string }[] = [];
+      const validatedGearIds = new Set<string>();
       // A for loop, not forEach — the Hevy branch below awaits the routine fetch.
       for (const [i, e] of events.entries()) {
         const ev = e as Record<string, unknown>;
         const workoutRaw = ev.workout;
         const gearId = ev.gear_id as string | undefined;
+        const bulkGearId =
+          gearId ??
+          (workoutRaw !== undefined
+            ? planGearId(coerceWorkoutParam(workoutRaw, "workout"))
+            : null);
         const caption = ev.caption;
         const patchRaw = ev.workout_patch;
         const hevyRoutineIdRaw = ev.hevy_routine_id;
@@ -3182,6 +3241,10 @@ export function registerIntervalsTools(
               { index: i, category: ev.category },
               "Pass `type` (e.g. 'Run', 'Ride', 'Swim') alongside the category.",
             );
+          }
+          if (bulkGearId && !validatedGearIds.has(bulkGearId)) {
+            await assertGearIdExists(intervalsFetch, target, bulkGearId);
+            validatedGearIds.add(bulkGearId);
           }
           // --- Hevy-routine path: same rules as intervals_create_event ---
           if (hevyRoutineIdRaw !== undefined) {
