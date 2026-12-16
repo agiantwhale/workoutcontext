@@ -2241,7 +2241,7 @@ export function registerIntervalsTools(
       .describe(
         "Partial update to the stored workout JSON (update only). Deep-merged into the comment JSON: objects merge by key; arrays merge by index ({} = no change, null = delete that element, extra elements append); a scalar present replaces; explicit null on an object key deletes it. The merged JSON is validated before writing. Requires the event to have a stored workout comment — otherwise use `workout`. Mutually exclusive with `workout` and `description`. " +
         "Rejected on race events (RACE_A, RACE_B, RACE_C) — Intervals does not parse workouts on race events. " +
-          "Examples: change one step's zone — {\"sections\": [{}, {\"steps\": [{\"target\": {\"zone\": 5}}]}]}; change planned load only — {\"meta\": {\"planned_load\": 45}}; delete the cooldown section — {\"sections\": [{}, {}, null]}.",
+          "Switching a target's kind (e.g. zone → pct) requires nulling the old key — {\"target\": {\"zone\": null, \"pct\": [87, 89], \"pct_of\": \"lthr\"}} — adding pct alone merges onto the zone and fails validation. Examples: change one step's zone — {\"sections\": [{}, {\"steps\": [{\"target\": {\"zone\": 5}}]}]}; change planned load only — {\"meta\": {\"planned_load\": 45}}; delete the cooldown section — {\"sections\": [{}, {}, null]}.",
       ),
   };
 
@@ -4922,7 +4922,7 @@ export function registerIntervalsTools(
       .union([z.array(activityFilterSchema), z.string()])
       .optional()
       .describe(
-        "Activity filters — an array of {field_id, operator, value} objects (e.g. [{field_id:'type',operator:'=',value:['Run']}]); a JSON string of the same also works. Values are per-field: the indoor filter takes 'indoor'/'outdoor' strings (not booleans), and power_meter_serial takes a single string (not an array).",
+        "Activity filters — an array of {field_id, operator, value} objects (e.g. [{field_id:'type',operator:'=',value:['Run']}]); a JSON string of the same also works. Values are per-field: the indoor filter takes 'indoor'/'outdoor' strings (not booleans), power_meter_serial takes a single string (not an array), and race takes a list of options — ['race'] for races only (not a boolean; value:true 422s).",
       ),
   };
 
@@ -5007,17 +5007,17 @@ export function registerIntervalsTools(
     f1: z
       .union([z.array(activityFilterSchema), z.string()])
       .describe(
-        "Filter set 1 — an array of {field_id, operator, value} objects (e.g. [{field_id:'type',operator:'=',value:['Run']}]); a JSON string of the same also works. Values are per-field: the indoor filter takes 'indoor'/'outdoor' strings (not booleans), and power_meter_serial takes a single string (not an array).",
+        "Filter set 1 — an array of {field_id, operator, value} objects (e.g. [{field_id:'type',operator:'=',value:['Run']}]); a JSON string of the same also works. Values are per-field: the indoor filter takes 'indoor'/'outdoor' strings (not booleans), power_meter_serial takes a single string (not an array), and race takes a list of options — ['race'] for races only (not a boolean; value:true 422s).",
       ),
     f2: z
       .union([z.array(activityFilterSchema), z.string()])
       .describe(
-        "Filter set 2 — an array of {field_id, operator, value} objects; a JSON string of the same also works. Values are per-field: the indoor filter takes 'indoor'/'outdoor' strings (not booleans), and power_meter_serial takes a single string (not an array).",
+        "Filter set 2 — an array of {field_id, operator, value} objects; a JSON string of the same also works. Values are per-field: the indoor filter takes 'indoor'/'outdoor' strings (not booleans), power_meter_serial takes a single string (not an array), and race takes a list of options — ['race'] for races only (not a boolean; value:true 422s).",
       ),
     f3: z
       .union([z.array(activityFilterSchema), z.string()])
       .describe(
-        "Filter set 3 — an array of {field_id, operator, value} objects; a JSON string of the same also works. Values are per-field: the indoor filter takes 'indoor'/'outdoor' strings (not booleans), and power_meter_serial takes a single string (not an array).",
+        "Filter set 3 — an array of {field_id, operator, value} objects; a JSON string of the same also works. Values are per-field: the indoor filter takes 'indoor'/'outdoor' strings (not booleans), power_meter_serial takes a single string (not an array), and race takes a list of options — ['race'] for races only (not a boolean; value:true 422s).",
       ),
     newest: z.string().optional(),
     curves: z
@@ -5030,7 +5030,7 @@ export function registerIntervalsTools(
       .union([z.array(activityFilterSchema), z.string()])
       .optional()
       .describe(
-        "Base filters — an array of {field_id, operator, value} objects; a JSON string of the same also works. Values are per-field: the indoor filter takes 'indoor'/'outdoor' strings (not booleans), and power_meter_serial takes a single string (not an array).",
+        "Base filters — an array of {field_id, operator, value} objects; a JSON string of the same also works. Values are per-field: the indoor filter takes 'indoor'/'outdoor' strings (not booleans), power_meter_serial takes a single string (not an array), and race takes a list of options — ['race'] for races only (not a boolean; value:true 422s).",
       ),
     athlete_id: athleteIdField,
   };
