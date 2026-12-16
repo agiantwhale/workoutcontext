@@ -66,3 +66,28 @@ test("workout schema: meta.gear_id numeric string accepted, Strava id rejected",
     false,
   );
 });
+
+import {
+  injectGearId,
+  parseGearMetaComment,
+  withGearMetaComment,
+} from "../src/gear-tag.ts";
+
+test("gear meta comment round-trips and replaces", () => {
+  const d = withGearMetaComment("Race notes.", "76171");
+  assert.equal(parseGearMetaComment(d), "76171");
+  const d2 = withGearMetaComment(d, "99999");
+  assert.equal(parseGearMetaComment(d2), "99999");
+  assert.ok(d2.startsWith("Race notes."));
+  assert.equal((d2.match(/workoutcontext-meta/g) ?? []).length, 1);
+  assert.equal(parseGearMetaComment("no comment"), null);
+  assert.equal(parseGearMetaComment(undefined), null);
+});
+
+test("injectGearId merges meta and detects conflict", () => {
+  assert.deepEqual(injectGearId({ meta: { planned_load: 45 } }, "76171"), {
+    meta: { planned_load: 45, gear_id: "76171" },
+  });
+  assert.equal(injectGearId({ meta: { gear_id: "1" } }, "2"), null);
+  assert.deepEqual(injectGearId({}, "76171"), { meta: { gear_id: "76171" } });
+});
