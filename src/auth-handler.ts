@@ -3142,8 +3142,8 @@ export function renderProviderSyncRows(
       <p class="sync-block-label">${blockLabel}</p>
       ${rowsHtml}
       ${cadenceRow}
-      ${strengthLoadRow}
       ${gearTagRow}
+      ${strengthLoadRow}
     </div>`;
 }
 
