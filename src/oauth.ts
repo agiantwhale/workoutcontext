@@ -173,12 +173,34 @@ export function makeAccessTokenGetter(
     if (!lock.pending) {
       lock.pending = (async () => {
         try {
-          const refreshed = await refreshTokens(provider, clientId, clientSecret, tokens.refreshToken);
-          // Some providers (Strava) don't always echo the refresh_token on a
-          // refresh call — fall back to the existing one so we don't lose it.
-          if (!refreshed.refreshToken) refreshed.refreshToken = tokens.refreshToken;
-          await save(refreshed);
-          return refreshed;
+          // Re-load inside the lock: a sibling instance (another DO/session,
+          // which this per-instance lock cannot see) may have refreshed and
+          // saved while we were loading. Refreshing again with the same
+          // refresh token trips Withings' status=601 ("same arguments in
+          // less than 10 seconds") and, where tokens rotate, can invalidate
+          // the sibling's fresh pair.
+          let current = (await load()) ?? tokens;
+          if (tokenIsFresh(current)) return current;
+          try {
+            const refreshed = await refreshTokens(provider, clientId, clientSecret, current.refreshToken);
+            // Some providers (Strava) don't always echo the refresh_token on a
+            // refresh call — fall back to the existing one so we don't lose it.
+            if (!refreshed.refreshToken) refreshed.refreshToken = current.refreshToken;
+            await save(refreshed);
+            return refreshed;
+          } catch (err) {
+            // Withings 601 on the token endpoint means a sibling refresh with
+            // identical arguments landed <10s ago. Poll for its saved result
+            // instead of failing the tool call; only rethrow if nothing
+            // fresh appears.
+            if (!String(err).includes("601")) throw err;
+            for (let i = 0; i < 5; i++) {
+              await new Promise((r) => setTimeout(r, 1000));
+              current = (await load()) ?? current;
+              if (tokenIsFresh(current)) return current;
+            }
+            throw err;
+          }
         } finally {
           lock.pending = null;
         }
