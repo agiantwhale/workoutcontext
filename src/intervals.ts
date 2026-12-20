@@ -2931,7 +2931,7 @@ export function registerIntervalsTools(
             icu_training_load: rest.icu_training_load,
             planned_load: plannedLoad,
           },
-          "Pass one load source, or make them agree.",
+          "meta.planned_load comes from the event's stored workout JSON — you may not have passed it in this call. Omit icu_training_load to keep the stored load, match it, or change workout.meta.planned_load via workout/workout_patch.",
         );
       }
       const { description, stored: finalStored } = renderWorkoutDescription(
