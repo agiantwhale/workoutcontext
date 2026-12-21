@@ -1494,7 +1494,11 @@ async function handleIntervalsActivityEvent(
       },
       "pairing probe: payload vs re-fetch",
     );
+    // Each automation block is isolated: a throw in one (e.g. auto-label
+    // PUT 403ing on a token without ACTIVITY:WRITE) must not starve the
+    // blocks after it. Setup/re-fetch failures still hit the outer catch.
     if (autoLabelEnabled) {
+     try {
       if (hasActivityTag(activity, LABELED_TAG)) {
         log.info(
           "intervals/webhook",
@@ -1523,8 +1527,16 @@ async function handleIntervalsActivityEvent(
           JSON.stringify(result),
         );
       }
+     } catch (e) {
+      console.error(
+        `${logPrefix}: auto-label failed activityId=${activityId}:`,
+        e instanceof Error ? e.message : String(e),
+        `stack=${flattenStack(e)}`,
+      );
+     }
     }
     if (strengthLoadEnabled) {
+     try {
       // Backfill load on WeightTraining activities that arrived
       // without one (native Hevy sync sets none; Cadence neither).
       // decideStrengthLoad guards: WeightTraining only, load null
@@ -1561,8 +1573,16 @@ async function handleIntervalsActivityEvent(
         },
         `strength-load ${decision.status}`,
       );
+     } catch (e) {
+      console.error(
+        `${logPrefix}: strength-load failed activityId=${activityId}:`,
+        e instanceof Error ? e.message : String(e),
+        `stack=${flattenStack(e)}`,
+      );
+     }
     }
     if (gearTagEnabled) {
+     try {
       // Tag the activity with meta.gear_id from its paired plan,
       // independent of auto-label. Idempotency is the gear match
       // itself (already_set skips), so the UPDATED event our own PUT
@@ -1586,6 +1606,13 @@ async function handleIntervalsActivityEvent(
         },
         `gear-tag ${result.status}`,
       );
+     } catch (e) {
+      console.error(
+        `${logPrefix}: gear-tag failed activityId=${activityId}:`,
+        e instanceof Error ? e.message : String(e),
+        `stack=${flattenStack(e)}`,
+      );
+     }
     }
   } catch (e) {
     console.error(
