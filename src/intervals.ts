@@ -3037,7 +3037,11 @@ export function registerIntervalsTools(
     },
     async ({ eventId, ext, athlete_id }) => {
       const target = coachTarget(athlete_id, "intervals_download_event");
-      const data = await intervalsFetch(`/athlete/${target}/events/${enc(eventId)}/download${ext ?? ""}`,
+      // Intervals rejects a bare /download with 422 "Unknown extension []" —
+      // default to .json when ext is omitted/empty, and tolerate a missing dot.
+      const trimmed = ext?.trim() ?? "";
+      const suffix = trimmed === "" ? ".json" : trimmed.startsWith(".") ? trimmed : `.${trimmed}`;
+      const data = await intervalsFetch(`/athlete/${target}/events/${enc(eventId)}/download${suffix}`,
         {},
         { rawOnParseError: true },
       );
