@@ -19,7 +19,7 @@
 //     and then performs the actual sync via its own helper.
 // The UI, the POST handler, and the storage layer all light up for free.
 
-import type { ProviderName } from "./storage.js";
+import type { ProviderName, UserSettings } from "./storage.js";
 
 export interface SyncDescriptor {
   source: ProviderName;
@@ -29,6 +29,11 @@ export interface SyncDescriptor {
   // just "<contentLabel>"). Keep concise — it's the button text the
   // user clicks.
   contentLabel: string;
+  // One-paragraph explanation of what enabling this sync does, written
+  // for an MCP client deciding whether to flip it. Surfaced verbatim in
+  // the workoutcontext_feature_flags tool schema + response; keep it
+  // self-contained (prerequisites included).
+  description: string;
   // Destination-side custom field names the sync writes into. Surfaced
   // in the toggle UI so users know which fields they need to create on
   // the destination (writes silently drop if the field doesn't exist).
@@ -48,6 +53,8 @@ export const SYNCS: readonly SyncDescriptor[] = [
     source: "withings",
     dest: "intervals",
     contentLabel: "Body composition",
+    description:
+      "Sync Withings body composition (weight, body fat, and muscle/bone/hydration into the MuscleMassLB/BoneMassLB/BodyWater custom fields) into Intervals.icu wellness. On by default for new signups.",
     // Intervals.icu doesn't ship muscle/bone/hydration as built-in
     // wellness fields. Writes to these silently no-op until the user
     // creates them under their Intervals settings.
@@ -60,6 +67,8 @@ export const SYNCS: readonly SyncDescriptor[] = [
     // lean_mass_kg as first-class fields, so no customFields disclosure.
     // Hydration and bone mass have no Hevy equivalent and are dropped.
     contentLabel: "Body composition",
+    description:
+      "Sync Withings body composition (weight, body fat, lean mass) into Hevy body measurements. On by default for new signups.",
   },
   {
     source: "hevy",
@@ -70,6 +79,8 @@ export const SYNCS: readonly SyncDescriptor[] = [
     // workout structure. Live sync requires the user to paste the
     // /settings webhook URL + Authorization header into Hevy.
     contentLabel: "Strength workouts",
+    description:
+      "Sync Hevy strength workouts into Intervals.icu as activities with kg_lifted, icu_rpe, and a Foster sRPE training load. Requires pasting the /settings webhook URL + Authorization header into Hevy. Turn off if you enable Intervals native Hevy integration, or workouts duplicate. On by default for new signups.",
     // The Cadence stamp is a sub-option of this sync (see the /settings
     // toggle under the Hevy card): same (source, dest), so it can't be
     // its own registry entry, and it writes a custom field — the field
@@ -95,6 +106,8 @@ export const SYNCS: readonly SyncDescriptor[] = [
     // Intervals.icu card, and disconnecting Intervals revokes it like
     // any other sync targeting Intervals.
     contentLabel: "Auto-label activity intervals",
+    description:
+      "Auto-label intervals on a paired activity from its linked plan workout, once, when the interval count matches the planned steps (±1); otherwise it skips rather than mislabel. Works best with watch auto-lap off and Intervals \"Use Laps for Intervals\" + \"Keep All Laps\" on per sport. On by default for new signups.",
     notes: [
       "Labels the intervals already on a paired activity (upload or watch laps) from its linked plan workout.",
       "Only runs when the activity's interval count matches the planned workout's steps (±1); otherwise it skips rather than mislabel.",
@@ -217,4 +230,153 @@ export function syncsForSource(source: ProviderName): SyncDescriptor[] {
 // re-opt-in after reconnect" semantics.
 export function syncsForDest(dest: ProviderName): SyncDescriptor[] {
   return SYNCS.filter((s) => s.dest === dest);
+}
+
+// === Feature-flag descriptors (MCP get/set tool) ===========================
+//
+// The workoutcontext_feature_flags tool exposes every /settings toggle.
+// Sync flags derive from SYNCS above; the three automation booleans get
+// descriptors here so descriptions/requires live in one pure module the
+// tool registration (src/feature-flags.ts) and unit tests both import.
+
+const PROVIDER_LABELS: Record<ProviderName, string> = {
+  intervals: "Intervals.icu",
+  hevy: "Hevy",
+  strava: "Strava",
+  oura: "Oura",
+  withings: "Withings",
+};
+
+export interface FeatureFlagDescriptor {
+  // Tool-argument name (camelCase; sync storage keys contain a dot).
+  key: string;
+  label: string;
+  description: string;
+  // Providers that must be connected to ENABLE the flag.
+  requires: ProviderName[];
+  read: (settings: UserSettings) => boolean;
+  write: (settings: UserSettings, enabled: boolean) => void;
+}
+
+// "<source>To<Dest>", except the same-provider auto-label sync, which
+// gets its feature name.
+const SYNC_ARG_NAMES: Record<string, string> = {
+  "intervals.intervals": "autoLabelIntervals",
+};
+
+function syncArgName(source: ProviderName, dest: ProviderName): string {
+  return (
+    SYNC_ARG_NAMES[syncKey(source, dest)] ??
+    `${source}To${dest[0].toUpperCase()}${dest.slice(1)}`
+  );
+}
+
+const BOOLEAN_FLAGS: FeatureFlagDescriptor[] = [
+  {
+    key: "cadenceStrengthSync",
+    label: "Cadence strength stamp",
+    description:
+      "Stamp the CadenceStrength custom field onto Hevy-synced Intervals.icu activities so Cadence renders the logged sets. Sub-option of the Hevy \u2192 Intervals.icu strength sync; enabling requires the CadenceStrength field to already exist on your Intervals.icu athlete (Cadence creates it on first save). Default off.",
+    requires: ["hevy", "intervals"],
+    read: (s) => s.cadenceStrengthSync === true,
+    write: (s, enabled) => {
+      s.cadenceStrengthSync = enabled;
+    },
+  },
+  {
+    key: "strengthLoadFromRpe",
+    label: "Strength load from RPE",
+    description:
+      "Set icu_training_load + icu_rpe (Foster sRPE: mean working-set RPE \u00d7 minutes \u00f7 10) on WeightTraining activities that arrive in Intervals.icu without a load \u2014 native Hevy sync, Cadence, any source. Never overwrites an existing load. Default off.",
+    requires: ["intervals"],
+    read: (s) => s.strengthLoadFromRpe === true,
+    write: (s, enabled) => {
+      s.strengthLoadFromRpe = enabled;
+    },
+  },
+  {
+    key: "autoTagGear",
+    label: "Auto-tag activity gear",
+    description:
+      "Tag an arriving Intervals.icu activity with meta.gear_id from its paired planned workout, overwriting the watch/sync-assigned gear. Independent of auto-label. Default off.",
+    requires: ["intervals"],
+    read: (s) => s.autoTagGear === true,
+    write: (s, enabled) => {
+      s.autoTagGear = enabled;
+    },
+  },
+];
+
+export const FEATURE_FLAGS: FeatureFlagDescriptor[] = [
+  ...SYNCS.map((sync) => ({
+    key: syncArgName(sync.source, sync.dest),
+    label:
+      sync.source === sync.dest
+        ? sync.contentLabel
+        : `${sync.contentLabel} \u2192 ${PROVIDER_LABELS[sync.dest]}`,
+    description: sync.description,
+    requires: [...new Set([sync.source, sync.dest])],
+    read: (s: UserSettings) => isSyncEnabled(s.syncs, sync.source, sync.dest),
+    write: (s: UserSettings, enabled: boolean) => {
+      s.syncs = { ...(s.syncs ?? {}), [syncKey(sync.source, sync.dest)]: enabled };
+    },
+  })),
+  ...BOOLEAN_FLAGS,
+];
+
+export type FeatureFlagUpdates = Partial<Record<string, boolean>>;
+
+// Validate a batch of updates against connection state and apply them to
+// a copy of settings. Pure (the Cadence field check result is passed in)
+// so the guard logic is unit-testable. Throws listing every refusal; on
+// throw the caller writes nothing. Disabling is always allowed, even if
+// a required provider was disconnected \u2014 turning something off should
+// never be refused (the settings form is stricter only because its rows
+// render under connected cards).
+export function applyFeatureFlagUpdates(
+  settings: UserSettings,
+  updates: FeatureFlagUpdates,
+  connected: ReadonlySet<ProviderName>,
+  cadenceField: boolean | null,
+): { settings: UserSettings; changed: string[] } {
+  const refusals: string[] = [];
+  const next: UserSettings = { ...settings, syncs: { ...(settings.syncs ?? {}) } };
+  const changed: string[] = [];
+
+  for (const flag of FEATURE_FLAGS) {
+    const enabled = updates[flag.key];
+    if (enabled === undefined) continue;
+    if (enabled) {
+      const missing = flag.requires.filter((p) => !connected.has(p));
+      if (missing.length > 0) {
+        refusals.push(
+          `${flag.key}: connect ${missing.map((p) => PROVIDER_LABELS[p]).join(" and ")} first \u2014 ${flag.label} needs ${missing.length === 1 ? "it" : "them"}.`,
+        );
+        continue;
+      }
+      if (flag.key === "cadenceStrengthSync") {
+        if (cadenceField === false) {
+          refusals.push(
+            "cadenceStrengthSync: no CadenceStrength field on your Intervals.icu athlete yet \u2014 Cadence creates it the first time you save a strength session in the app.",
+          );
+          continue;
+        }
+        if (cadenceField === null) {
+          refusals.push(
+            "cadenceStrengthSync: couldn't check your Intervals.icu athlete for the CadenceStrength field just now \u2014 try again.",
+          );
+          continue;
+        }
+      }
+    }
+    if (flag.read(settings) !== enabled) changed.push(flag.key);
+    flag.write(next, enabled);
+  }
+
+  if (refusals.length > 0) {
+    throw new Error(
+      `[FEATURE_FLAG_REFUSED] No flags were changed.\n${refusals.join("\n")}`,
+    );
+  }
+  return { settings: next, changed };
 }

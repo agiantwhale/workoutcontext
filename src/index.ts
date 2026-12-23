@@ -10,7 +10,7 @@ import { registerOuraTools, OURA_OAUTH } from "./oura.js";
 import { registerWithingsTools, WITHINGS_OAUTH } from "./withings.js";
 import { createOnboardToken, getCred, getUserSettings, setCred, type ProviderName } from "./storage.js";
 import { makeAccessTokenGetter, type OAuthProviderConfig } from "./oauth.js";
-import { isProviderEnabled, PROVIDER_UIS } from "./auth-handler.js";
+import { athleteHasCadenceStrengthField, isProviderEnabled, PROVIDER_UIS } from "./auth-handler.js";
 import { isCadenceSyncEnabled } from "./sync-registry.js";
 import { loadCadenceMap } from "./cadence-map.js";
 import { connectShimDescription, connectShimSteps } from "./connect-shim-text.js";
@@ -19,6 +19,7 @@ import { createLogger, toolCallErrorNote } from "./logging.js";
 import { withClampedKvExpiration } from "./kv-clamp.js";
 import { registerServerVersionTool } from "./server-version.js";
 import { registerSetupStatusTool } from "./setup-status.js";
+import { registerFeatureFlagsTool } from "./feature-flags.js";
 import { GIT_COMMIT_SHORT } from "./generated/commit.js";
 
 export type Props = {
@@ -250,6 +251,13 @@ export class WorkoutContextMCP extends McpAgent<Env, unknown, Props> {
     // "is this set up?" from a structured per-provider snapshot instead
     // of guessing from the registered tool list. See src/setup-status.ts.
     registerSetupStatusTool(this.server, this.env, props);
+
+    // Global tool — get/set the /settings feature flags (sync toggles +
+    // automation booleans). See src/feature-flags.ts.
+    registerFeatureFlagsTool(this.server, this.env, props, {
+      hasCadenceField: athleteHasCadenceStrengthField,
+      isProviderEnabled,
+    });
 
     // Look up which providers this user has actually connected, then register
     // the real tools for connected ones and a single connect_<provider> shim
