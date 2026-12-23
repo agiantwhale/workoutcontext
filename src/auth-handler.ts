@@ -1973,7 +1973,7 @@ function makeUserIntervalsFetch(env: Env, userId: string) {
   return createIntervalsFetch(getAccessToken);
 }
 
-async function athleteHasCadenceStrengthField(
+export async function athleteHasCadenceStrengthField(
   env: Env,
   userId: string,
 ): Promise<boolean | null> {
