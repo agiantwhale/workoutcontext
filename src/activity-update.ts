@@ -2,12 +2,19 @@
 // it is unit-testable under node --test (see
 // test/activity-update.test.ts).
 //
-// Two guards, both fail fast with a message the calling assistant can act
+// Guards fail fast with a message the calling assistant can act
 // on instead of Intervals' terse 422:
 // 1. a flat `gear_id` top-level field — not a real Intervals activity
 //    field (Intervals rejects it as "Unknown custom field [gear_id]");
 //    the gear goes in `gear: { id }`.
-// 2. a `gear.id` that is not in the athlete's gear list — the handler
+// 2. `icu_average_watts` — computed by Intervals from the power stream,
+//    not writable (422 "Unknown custom field [icu_average_watts]").
+//    Assistants keep guessing/round-tripping it when hand-logging
+//    manual activities, and the atomic PUT rejection sinks legitimate
+//    fields bundled with it (3 hits in 7 days, Dec 2026). Narrow on
+//    purpose: `icu_training_load` is writable, so no blanket icu_*
+//    block.
+// 3. a `gear.id` that is not in the athlete's gear list — the handler
 //    fetches the list once via GET /athlete/{id}/gear before the PUT and
 //    passes it here, so this check stays pure. A missing/unreadable list
 //    fails open (returns null) and the PUT goes ahead for Intervals to
@@ -25,6 +32,13 @@ export function findActivityUpdateBodyError(
     return (
       'gear_id is not an Intervals activity field — set the shoe/gear with ' +
       'body {"gear": {"id": "<gear id>"}} using an id from intervals_list_gear.'
+    );
+  }
+  if ("icu_average_watts" in body) {
+    return (
+      "icu_average_watts is computed by Intervals from the power stream " +
+      "and cannot be set — drop it; for a manual activity, put the " +
+      "average power in the name or description."
     );
   }
   return null;
