@@ -17,6 +17,31 @@ test("flat gear_id is rejected even alongside valid fields", () => {
   assert.ok(findActivityUpdateBodyError({ gear_id: "76171", name: "Easy" }));
 });
 
+test("icu_average_watts is rejected as computed/not writable", () => {
+  const err = findActivityUpdateBodyError({ icu_average_watts: 163 });
+  assert.ok(err);
+  assert.match(err, /icu_average_watts is computed/);
+  assert.match(err, /cannot be set/);
+  assert.match(err, /name or description/);
+});
+
+test("icu_average_watts is rejected even alongside valid fields", () => {
+  assert.ok(
+    findActivityUpdateBodyError({
+      name: "Indoor Ride",
+      icu_training_load: 35,
+      icu_average_watts: 163,
+    }),
+  );
+});
+
+test("writable icu_training_load passes the shape guard", () => {
+  assert.equal(
+    findActivityUpdateBodyError({ icu_training_load: 35 }),
+    null,
+  );
+});
+
 test("correct gear shape and gear-free bodies pass the shape guard", () => {
   assert.equal(
     findActivityUpdateBodyError({ gear: { id: "76171" } }),
