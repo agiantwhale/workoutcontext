@@ -5,20 +5,49 @@
 
 > Turn your AI assistant into a coach that actually knows you.
 
-Multi-tenant MCP server for **Intervals.icu** and **Hevy**, running on Cloudflare Workers. Users sign up by pasting a provider API key into a hosted form; their credentials are stored per-user and surfaced as MCP tools to any AI client (Claude.ai, Claude Desktop, ChatGPT, Gemini).
+Free, open-source hosted MCP server for **Intervals.icu**, **Hevy**,
+**Withings**, and **Oura**, running on Cloudflare Workers. Connect it
+to Claude, ChatGPT, Gemini, or any MCP-capable client and drive your
+training by conversation: read activities and wellness, plan
+structured workouts that sync to your watch, manage strength
+routines, and analyze what's working.
 
-Live at **https://workoutcontext.fit**.
+Live at **https://workoutcontext.fit** — sign in there, connect your
+providers, and add `https://workoutcontext.fit/mcp` to your AI client
+as a custom connector. No self-hosting needed; the code here is the
+same server, MIT licensed. Full tool catalog:
+[workoutcontext.fit/tools](https://workoutcontext.fit/tools).
 
 ---
 
 ## What it does
 
-- Hosts the standard OAuth 2.1 endpoints (`/authorize`, `/token`, `/register`) that MCP clients expect, plus a custom login form where users paste their Intervals.icu or Hevy API key.
-- Validates pasted keys against the upstream provider before storage; re-validates on every `/settings` page load and surfaces an inline warning for revoked / stale keys.
-- Maintains an internal UUID-based identity model with a provider-identity index so a user can sign in via either provider and link the other later (or be refused if they paste a key already linked to someone else's account).
-- **Conditionally registers each provider's tools per-user.** Connected providers get their full tool set (~129 intervals tools, ~22 hevy tools). Unconnected providers get a single `connect_<provider>` shim that mints a single-use magic-link URL for onboarding from inside a chat — the API key never enters the LLM context.
-- Browser `/settings` page for connect / disconnect / rotate. Enforces "at least one provider must be connected" — full account deletion is the only path to zero connections.
-- Account deletion immediately revokes every OAuth grant the user has issued and wipes all per-user KV rows.
+- **200+ MCP tools** across the four providers, registered per user:
+  you only see tools for providers you've connected, plus a
+  `connect_<provider>` shim that mints a single-use onboarding link so
+  credentials never enter the LLM context.
+- **OAuth sign-in** for Intervals.icu, Withings, and Oura; Hevy
+  connects with a pasted API key, validated before storage
+  (Hevy Pro required by Hevy's API).
+- **Structured workout planning** on Intervals.icu — validated JSON
+  with patch edits, power/pace/HR targets from your sport settings,
+  bulk creation, library workouts — syncing onward to Garmin/Coros
+  watches through Intervals.icu.
+- **Coach support:** if athletes have you as their Intervals.icu
+  coach, your assistant can read and plan for them too.
+- **Automations, each opt-in:** automatic interval labels from the
+  paired plan, gear auto-tagging from the planned workout, and
+  strength training load from session-RPE when a lift arrives without
+  one.
+- **Cross-provider syncs** (Hevy → Intervals.icu, Withings →
+  Intervals.icu/Hevy) in real time via webhooks, with per-sync
+  toggles in Settings.
+- Hosts the standard OAuth 2.1 endpoints (`/authorize`, `/token`,
+  `/register`) that MCP clients expect, with a UUID-based identity
+  model so providers link to one account.
+- Browser `/settings` page for connect / disconnect / rotate, and
+  account deletion that revokes every OAuth grant and wipes all
+  per-user KV rows.
 
 ## Source layout
 
