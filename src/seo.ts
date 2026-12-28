@@ -25,10 +25,13 @@ export interface SeoMeta {
 
 export const SITE_URL = "https://workoutcontext.fit";
 
+// NOTE: no Strava in marketing copy — the provider exists in code but is
+// not enabled in prod (STRAVA_ENABLED unset, 0 users). Re-add only when
+// it actually ships.
 const DEFAULTS: Required<Pick<SeoMeta, "title" | "description" | "image" | "url">> = {
-  title: "WorkoutContext — Intervals.icu, Hevy & Strava MCP Server for Claude & ChatGPT",
+  title: "WorkoutContext — Intervals.icu & Hevy MCP Server for Claude & ChatGPT",
   description:
-    "Free, open-source hosted MCP server connecting Claude, ChatGPT, and Gemini to Intervals.icu, Hevy, Strava, Withings, and Oura. No install, no API key — sign in and your AI assistant can read your training and write structured workouts to your watch.",
+    "Free, open-source hosted MCP server connecting Claude, ChatGPT, and Gemini to Intervals.icu, Hevy, Withings, and Oura. No install, no API key — sign in and your AI assistant can read your training and write structured workouts to your watch.",
   image: `${SITE_URL}/og-image.png`,
   url: SITE_URL,
 };

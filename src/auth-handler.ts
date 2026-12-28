@@ -366,7 +366,7 @@ function renderWelcomePage(env: Env, session: Session | null, mcpUrl: string): R
       <div class="topbar-actions">${topbarActions}</div>
     </header>
     <h1 class="tagline">Plan from what you actually lifted, ran, and recovered from — not somebody else's spreadsheet.</h1>
-    <p>WorkoutContext is a free, open-source hosted MCP server connecting Claude, ChatGPT, and Gemini to Intervals.icu, Hevy, Strava, Withings, and Oura — no install, no API key.</p>
+    <p>WorkoutContext is a free, open-source hosted MCP server connecting Claude, ChatGPT, and Gemini to Intervals.icu, Hevy, Withings, and Oura — no install, no API key.</p>
     <p>Structured workouts pushed to your watch. Strength sessions logged with real weights. Recovery data that shapes what's next. All in one conversation.</p>
     <p class="pagenav muted"><a href="#setup">Setup</a> · <a href="#features">Features</a> · <a href="#providers">Providers</a> · <a href="#syncs">Syncs</a></p>
 
@@ -419,7 +419,7 @@ function renderWelcomePage(env: Env, session: Session | null, mcpUrl: string): R
     <p class="fineprint">We store only what's strictly necessary for the service to work — nothing more. You can delete your account and all stored data at any time from <a href="/settings">/settings</a>. <a href="/privacy">Privacy</a> · <a href="/tos">Terms</a> · <a href="https://github.com/agiantwhale/workoutcontext" target="_blank" rel="noopener noreferrer">Source</a>.</p>
   `;
   return htmlResponse(
-    "Intervals.icu, Hevy & Strava MCP Server for Claude & ChatGPT",
+    "Intervals.icu & Hevy MCP Server for Claude & ChatGPT",
     body,
     200,
     { indexable: true, canonicalPath: "/", jsonLd: true },
@@ -497,7 +497,7 @@ function renderPrivacyPage(): Response {
     canonicalPath: "/privacy",
     url: "https://workoutcontext.fit/privacy",
     description:
-      "WorkoutContext privacy policy: what the hosted MCP server stores for Intervals.icu, Hevy, Strava, Withings, and Oura connections, and how to delete your account and data.",
+      "WorkoutContext privacy policy: what the hosted MCP server stores for Intervals.icu, Hevy, Withings, and Oura connections, and how to delete your account and data.",
   });
 }
 
@@ -546,7 +546,7 @@ function renderTosPage(): Response {
     canonicalPath: "/tos",
     url: "https://workoutcontext.fit/tos",
     description:
-      "WorkoutContext terms of service for the free, open-source hosted MCP server connecting AI assistants to Intervals.icu, Hevy, Strava, Withings, and Oura.",
+      "WorkoutContext terms of service for the free, open-source hosted MCP server connecting AI assistants to Intervals.icu, Hevy, Withings, and Oura.",
   });
 }
 
