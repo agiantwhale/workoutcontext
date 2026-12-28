@@ -18,6 +18,7 @@ import { registerDebugTraceTool } from "./debug-trace.js";
 import { createLogger, toolCallErrorNote } from "./logging.js";
 import { withClampedKvExpiration } from "./kv-clamp.js";
 import { registerServerVersionTool } from "./server-version.js";
+import { toolAnnotations } from "./tool-annotations.js";
 import { registerSetupStatusTool } from "./setup-status.js";
 import { registerFeatureFlagsTool } from "./feature-flags.js";
 import { GIT_COMMIT_SHORT } from "./generated/commit.js";
@@ -227,7 +228,16 @@ export class WorkoutContextMCP extends McpAgent<Env, unknown, Props> {
             throw mapCoachCallError(e, callArgs[0], this.intervalsAthleteId);
           }
         };
-        return (originalTool as any)(...args.slice(0, -1), wrapped);
+        // Inject title + safety annotations (Claude/ChatGPT directory
+        // requirement; also drives per-call confirmation UX). Every
+        // registration here is tool(name, description, params, handler),
+        // so annotations slot in before the handler. Classification by
+        // name lives in tool-annotations.ts.
+        return (originalTool as any)(
+          ...args.slice(0, -1),
+          toolAnnotations(name),
+          wrapped,
+        );
       }) as McpServer["tool"];
     }
 
