@@ -1,6 +1,12 @@
 User-agent: *
 Allow: /$
 Allow: /features
+Allow: /intervals-icu-mcp
+Allow: /hevy-mcp
+Allow: /withings-mcp
+Allow: /oura-mcp
+Allow: /compare/
+Allow: /tools
 Allow: /privacy
 Allow: /tos
 Disallow: /admin
