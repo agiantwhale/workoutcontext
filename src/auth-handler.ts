@@ -76,6 +76,7 @@ import {
   syncsForDest,
   syncsForSource,
 } from "./sync-registry.js";
+import { seoHeadTags, type SeoMeta } from "./seo.js";
 import { GIT_COMMIT_FULL, GIT_COMMIT_SHORT } from "./generated/commit.js";
 import { FAVICON_SVG_DATA_URL } from "./generated/favicon-assets.js";
 
@@ -365,6 +366,7 @@ function renderWelcomePage(env: Env, session: Session | null, mcpUrl: string): R
       <div class="topbar-actions">${topbarActions}</div>
     </header>
     <h1 class="tagline">Plan from what you actually lifted, ran, and recovered from — not somebody else's spreadsheet.</h1>
+    <p>WorkoutContext is a free, open-source hosted MCP server connecting Claude, ChatGPT, and Gemini to Intervals.icu, Hevy, Strava, Withings, and Oura — no install, no API key.</p>
     <p>Structured workouts pushed to your watch. Strength sessions logged with real weights. Recovery data that shapes what's next. All in one conversation.</p>
     <p class="pagenav muted"><a href="#setup">Setup</a> · <a href="#features">Features</a> · <a href="#providers">Providers</a> · <a href="#syncs">Syncs</a></p>
 
@@ -416,7 +418,12 @@ function renderWelcomePage(env: Env, session: Session | null, mcpUrl: string): R
 
     <p class="fineprint">We store only what's strictly necessary for the service to work — nothing more. You can delete your account and all stored data at any time from <a href="/settings">/settings</a>. <a href="/privacy">Privacy</a> · <a href="/tos">Terms</a> · <a href="https://github.com/agiantwhale/workoutcontext" target="_blank" rel="noopener noreferrer">Source</a>.</p>
   `;
-  return htmlResponse("WorkoutContext", body, 200);
+  return htmlResponse(
+    "Intervals.icu, Hevy & Strava MCP Server for Claude & ChatGPT",
+    body,
+    200,
+    { indexable: true, canonicalPath: "/", jsonLd: true },
+  );
 }
 
 // === /privacy ===============================================================
@@ -485,7 +492,13 @@ function renderPrivacyPage(): Response {
     <h2>Contact</h2>
     <p>Questions about this policy or your data: <a href="mailto:agiantwhale@gmail.com">agiantwhale@gmail.com</a>.</p>
   `;
-  return htmlResponse("Privacy", body, 200);
+  return htmlResponse("Privacy", body, 200, {
+    indexable: true,
+    canonicalPath: "/privacy",
+    url: "https://workoutcontext.fit/privacy",
+    description:
+      "WorkoutContext privacy policy: what the hosted MCP server stores for Intervals.icu, Hevy, Strava, Withings, and Oura connections, and how to delete your account and data.",
+  });
 }
 
 // === /tos ===================================================================
@@ -528,7 +541,13 @@ function renderTosPage(): Response {
     <h2>Governing law</h2>
     <p>These terms are governed by the laws of the State of New York, USA, without regard to its conflict-of-law provisions. Any disputes arising from these terms or your use of the service will be resolved exclusively in the state or federal courts located in New York County, New York.</p>
   `;
-  return htmlResponse("Terms of Service", body, 200);
+  return htmlResponse("Terms of Service", body, 200, {
+    indexable: true,
+    canonicalPath: "/tos",
+    url: "https://workoutcontext.fit/tos",
+    description:
+      "WorkoutContext terms of service for the free, open-source hosted MCP server connecting AI assistants to Intervals.icu, Hevy, Strava, Withings, and Oura.",
+  });
 }
 
 // === /features ==============================================================
@@ -571,7 +590,13 @@ function renderFeaturesPage(): Response {
       <div class="actions"><a class="button" href="/">Back to setup</a></div>
     </div>
   `;
-  return htmlResponse("Features", body, 200);
+  return htmlResponse("Features — AI Coaching Workflows for Intervals.icu & Hevy", body, 200, {
+    indexable: true,
+    canonicalPath: "/features",
+    url: "https://workoutcontext.fit/features",
+    description:
+      "See WorkoutContext in action: Claude reading your Intervals.icu training data, building structured workouts that sync to Garmin and Coros watches, and authoring Hevy strength routines via MCP.",
+  });
 }
 
 // === OAuth /authorize (MCP client flow) =====================================
@@ -3838,40 +3863,16 @@ function formatDate(ms: number): string {
   return new Date(ms).toISOString().replace("T", " ").slice(0, 16) + " UTC";
 }
 
-interface OgMeta {
-  title?: string;
-  description?: string;
-  image?: string;
-  url?: string;
-}
-
-const OG_DEFAULTS: Required<OgMeta> = {
-  title: "WorkoutContext.fit — Connect once. Coach smarter.",
-  description: "Your workouts, your AI, one connection.",
-  image: "https://workoutcontext.fit/og-image.png",
-  url: "https://workoutcontext.fit",
-};
-
 function htmlResponse(
   title: string,
   body: string,
   status: number,
-  og?: OgMeta,
+  og?: SeoMeta,
   extraHeaders?: Record<string, string>,
 ): Response {
-  const o = { ...OG_DEFAULTS, ...og };
   return new Response(
-    `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escape(title)} · workoutcontext.fit</title>
-     <meta property="og:title" content="${escape(o.title)}">
-     <meta property="og:description" content="${escape(o.description)}">
-     <meta property="og:image" content="${escape(o.image)}">
-     <meta property="og:url" content="${escape(o.url)}">
-     <meta property="og:type" content="website">
-     <meta property="og:site_name" content="WorkoutContext.fit">
-     <meta name="twitter:card" content="summary_large_image">
-     <meta name="twitter:title" content="${escape(o.title)}">
-     <meta name="twitter:description" content="${escape(o.description)}">
-     <meta name="twitter:image" content="${escape(o.image)}">
+    `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escape(title)} · workoutcontext.fit</title>
+     ${seoHeadTags(og)}
      <link rel="icon" type="image/svg+xml" href="${FAVICON_SVG_DATA_URL}">
      <link rel="apple-touch-icon" href="/apple-touch-icon.png">
      <link rel="preconnect" href="https://fonts.googleapis.com">
