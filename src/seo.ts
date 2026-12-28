@@ -21,6 +21,8 @@ export interface SeoMeta {
   indexable?: boolean;
   /** Emit the SoftwareApplication JSON-LD block (homepage only). */
   jsonLd?: boolean;
+  /** FAQ entries → FAQPage JSON-LD. Text must match the visible page. */
+  faq?: { question: string; answer: string }[];
 }
 
 export const SITE_URL = "https://workoutcontext.fit";
@@ -93,6 +95,18 @@ export function seoHeadTags(meta: SeoMeta = {}): string {
       "<\\/",
     );
     lines.push(`<script type="application/ld+json">${json}</script>`);
+  }
+  if (meta.faq?.length) {
+    const faqJson = JSON.stringify({
+      "@context": "https://schema.org",
+      "@type": "FAQPage",
+      mainEntity: meta.faq.map((f) => ({
+        "@type": "Question",
+        name: f.question,
+        acceptedAnswer: { "@type": "Answer", text: f.answer },
+      })),
+    }).replaceAll("</", "<\\/");
+    lines.push(`<script type="application/ld+json">${faqJson}</script>`);
   }
   return lines.join("\n     ");
 }

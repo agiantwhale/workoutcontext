@@ -77,6 +77,8 @@ import {
   syncsForSource,
 } from "./sync-registry.js";
 import { seoHeadTags, type SeoMeta } from "./seo.js";
+import { MARKETING_ROUTES } from "./marketing-pages.js";
+import { TOOL_CATALOG } from "./generated/tool-catalog.js";
 import { GIT_COMMIT_FULL, GIT_COMMIT_SHORT } from "./generated/commit.js";
 import { FAVICON_SVG_DATA_URL } from "./generated/favicon-assets.js";
 
@@ -108,6 +110,13 @@ export const AuthHandler = {
 
     if (url.pathname === "/features" && request.method === "GET") {
       return renderFeaturesPage();
+    }
+
+    // Public SEO landing pages (provider pages, comparison, /tools).
+    const marketingPage = MARKETING_ROUTES[url.pathname];
+    if (marketingPage && request.method === "GET") {
+      const page = marketingPage(TOOL_CATALOG);
+      return htmlResponse(page.title, page.body, 200, page.seo);
     }
 
     // --- OAuth flow for MCP clients ---
@@ -416,7 +425,8 @@ function renderWelcomePage(env: Env, session: Session | null, mcpUrl: string): R
 
     ${ctaBlock}
 
-    <p class="fineprint">We store only what's strictly necessary for the service to work — nothing more. You can delete your account and all stored data at any time from <a href="/settings">/settings</a>. <a href="/privacy">Privacy</a> · <a href="/tos">Terms</a> · <a href="https://github.com/agiantwhale/workoutcontext" target="_blank" rel="noopener noreferrer">Source</a>.</p>
+    <p class="fineprint">We store only what's strictly necessary for the service to work — nothing more. You can delete your account and all stored data at any time from <a href="/settings">/settings</a>.</p>
+    <p class="fineprint"><a href="/intervals-icu-mcp">Intervals.icu MCP</a> · <a href="/hevy-mcp">Hevy MCP</a> · <a href="/withings-mcp">Withings MCP</a> · <a href="/oura-mcp">Oura MCP</a> · <a href="/tools">All tools</a> · <a href="/compare/official-intervals-mcp">vs official Intervals MCP</a> · <a href="/privacy">Privacy</a> · <a href="/tos">Terms</a> · <a href="https://github.com/agiantwhale/workoutcontext" target="_blank" rel="noopener noreferrer">Source</a>.</p>
   `;
   return htmlResponse(
     "Intervals.icu & Hevy MCP Server for Claude & ChatGPT",
@@ -3948,6 +3958,9 @@ function htmlResponse(
        figure.feature-shot img{display:block;width:100%;height:auto}
        figure.hero-demo{margin:1.5rem 0 2rem;border:1px solid var(--brd);background:var(--bg);padding:.5rem}
        figure.hero-demo video{display:block;width:100%;height:auto}
+       table{width:100%;border-collapse:collapse;font-size:.85rem;margin:.5rem 0 1rem}
+       th,td{text-align:left;padding:.4rem .5rem;border-bottom:1px solid var(--brd);vertical-align:top}
+       th{font-weight:600}
        .admin-table{width:100%;border-collapse:collapse;font-size:.85rem;margin:.5rem 0 1rem}
        .admin-table th,.admin-table td{text-align:left;padding:.4rem .5rem;border-bottom:1px solid var(--brd)}
        .admin-table th{font-weight:600;color:var(--mut);text-transform:uppercase;font-size:.7rem;letter-spacing:.04em}
