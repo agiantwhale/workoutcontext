@@ -1,0 +1,28 @@
+# WorkoutContext
+
+> Free, open-source hosted MCP server connecting AI assistants (Claude, ChatGPT, Gemini, and any MCP-capable client) to Intervals.icu, Hevy, Withings, and Oura. Users sign in at workoutcontext.fit and add https://workoutcontext.fit/mcp as a custom connector — no installation and no API key in a config file. The assistant can then read training, wellness, sleep, and strength data, and write structured workouts, calendar events, and Hevy routines.
+
+Key facts:
+- 201 catalogued provider tools: 135 Intervals.icu, 23 Hevy, 10 Withings, 32 Oura, plus feature-flag controls. Tools appear per connected provider.
+- Structured Intervals.icu workouts are written as validated JSON and sync to Garmin/Coros watches through Intervals.icu.
+- Automations: automatic interval labeling from the paired plan, gear auto-tagging, strength training load from session-RPE, and real-time cross-provider syncs (Hevy → Intervals.icu, Withings → Intervals.icu/Hevy), each opt-in.
+- Coach support: assistants can read and plan for athletes who have granted the user coach access on Intervals.icu.
+- Hevy requires a Hevy Pro subscription (Hevy API requirement); WorkoutContext itself is free, MIT licensed.
+- Independent project, not affiliated with Intervals.icu. Intervals.icu also offers an official MCP connector; WorkoutContext is the multi-provider alternative.
+
+## Pages
+
+- [Home](https://workoutcontext.fit/): setup and overview
+- [Intervals.icu MCP](https://workoutcontext.fit/intervals-icu-mcp): Intervals.icu tools, example prompts, FAQ
+- [Hevy MCP](https://workoutcontext.fit/hevy-mcp): Hevy strength tools, sync, FAQ
+- [Withings MCP](https://workoutcontext.fit/withings-mcp): weight, body composition, blood pressure, sleep
+- [Oura MCP](https://workoutcontext.fit/oura-mcp): readiness, sleep, HRV, stress, resilience
+- [All tools](https://workoutcontext.fit/tools): complete tool catalog with descriptions
+- [vs official Intervals MCP Connector](https://workoutcontext.fit/compare/official-intervals-mcp): honest side-by-side comparison
+- [Features](https://workoutcontext.fit/features): example workflows with screenshots
+- [Privacy](https://workoutcontext.fit/privacy)
+- [Terms](https://workoutcontext.fit/tos)
+
+## Source
+
+- [GitHub: agiantwhale/workoutcontext](https://github.com/agiantwhale/workoutcontext): MIT-licensed source (Cloudflare Workers, TypeScript)
