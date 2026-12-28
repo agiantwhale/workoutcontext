@@ -1,0 +1,13 @@
+User-agent: *
+Allow: /$
+Allow: /features
+Allow: /privacy
+Allow: /tos
+Disallow: /admin
+Disallow: /settings
+Disallow: /login
+Disallow: /authorize
+Disallow: /onboard
+Disallow: /mcp
+
+Sitemap: https://workoutcontext.fit/sitemap.xml
