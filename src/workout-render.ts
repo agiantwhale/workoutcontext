@@ -1295,12 +1295,15 @@ export function verifyWorkoutEvent(
     }
     // Distance steps at no slower than the sport's sanity pace — the server
     // estimates ~8:00/mi for run/ride, so 15:00/mi (900s/mi) only trips on
-    // gross errors. Swim paces run 15:00–25:00/km (24:00–40:00/mi), so a
-    // correctly derived swim would blow past the run cap (verified live
-    // Nov 24, 2026: 400m at 22:00/km derives 528s vs a 224s cap) — swim
-    // allows 45:00/mi (2700s/mi), still far below the ~10x duration a bare
-    // pace range used to produce.
-    const perMileCapSeconds = workout.sport === "Swim" ? 2700 : 900;
+    // gross errors. Swim needs a far slower cap: the derived duration uses
+    // zone pace (slower than threshold), beginner freestyle runs
+    // 3:00–3:30/100m and breaststroke 20–30% slower still, so a correctly
+    // derived easy swim can reach ~4:40/100m (verified live Dec 29, 2026:
+    // a beginner athlete derived 28.6–31.3 min/km at Z1–Z2 and tripped the
+    // old 2700s/mi cap 32 times in one night). Swim allows 75:00/mi
+    // (4500s/mi ≈ 4:40/100m) — past any real swimming, still far below the
+    // ~10x duration a bare pace range used to produce (~20:00/100m).
+    const perMileCapSeconds = workout.sport === "Swim" ? 4500 : 900;
     const distanceMi = expected.distanceMeters / MI_TO_M;
     if (
       actualDuration >

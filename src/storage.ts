@@ -237,6 +237,14 @@ export interface UserSettings {
   // deletes the prior reverse-index row before minting a new one.
   hevyWebhookToken?: string;
 
+  // Set (epoch ms) when the auto-label webhook PUT 403s because the
+  // Intervals grant lacks ACTIVITY:WRITE. While set, the webhook skips
+  // the label PUT (no repeated 403s) and the user is prompted to
+  // reconnect — once per MCP session via a tool-result notice, in
+  // setup_status, and on /settings (src/user-notices.ts). Cleared on
+  // Intervals reconnect (new cred write) or a successful label write.
+  autoLabelScopeMissingAt?: number;
+
   // LEGACY: single Withings → Intervals body-comp gate. Replaced by syncs
   // above. Read paths migrate transparently in getUserSettings; writers
   // never emit this field again. Left in the type so existing KV blobs

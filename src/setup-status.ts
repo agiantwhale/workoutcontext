@@ -20,7 +20,8 @@
 // mint a single-use /onboard link). This endpoint is read-only.
 
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { getCred, type ProviderName } from "./storage.js";
+import { getCred, getUserSettings, type ProviderName } from "./storage.js";
+import { pendingNotices } from "./user-notices.js";
 import { tokenIsFresh } from "./oauth.js";
 import { isProviderEnabled } from "./auth-handler.js";
 import { ok } from "./util.js";
@@ -129,12 +130,20 @@ export function registerSetupStatusTool(
         .filter((p) => !p.enabled_on_deployment)
         .map((p) => p.name);
 
+      // User-fixable problems (e.g. auto-label blocked on a missing
+      // ACTIVITY:WRITE grant) — relay these to the user verbatim-ish;
+      // they name the fix.
+      const notices = pendingNotices(
+        await getUserSettings(env.OAUTH_KV, userId),
+      );
+
       return ok({
         mcp_authenticated: true,
         providers,
         ready_to_use,
         needs_connection,
         unavailable_on_this_deployment,
+        ...(notices.length > 0 ? { notices } : {}),
       });
     },
   );

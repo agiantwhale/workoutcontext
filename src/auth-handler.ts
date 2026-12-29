@@ -76,6 +76,7 @@ import {
   syncsForDest,
   syncsForSource,
 } from "./sync-registry.js";
+import { isActivityWriteScopeError } from "./user-notices.js";
 import { seoHeadTags, type SeoMeta } from "./seo.js";
 import { MARKETING_ROUTES } from "./marketing-pages.js";
 import { TOOL_CATALOG } from "./generated/tool-catalog.js";
@@ -1532,7 +1533,17 @@ async function handleIntervalsActivityEvent(
     // Each automation block is isolated: a throw in one (e.g. auto-label
     // PUT 403ing on a token without ACTIVITY:WRITE) must not starve the
     // blocks after it. Setup/re-fetch failures still hit the outer catch.
-    if (autoLabelEnabled) {
+    if (autoLabelEnabled && settings.autoLabelScopeMissingAt !== undefined) {
+      // Grant lacks ACTIVITY:WRITE (recorded on the first 403): skip the
+      // PUT instead of 403ing on every paired upload. The user is
+      // prompted to reconnect via tool-result notice / setup_status /
+      // /settings; reconnect clears the flag.
+      log.info(
+        "intervals/webhook",
+        { ...webhookFields, activityId },
+        "auto-label skipped: ACTIVITY:WRITE missing, awaiting reconnect",
+      );
+    } else if (autoLabelEnabled) {
      try {
       if (hasActivityTag(activity, LABELED_TAG)) {
         log.info(
@@ -1563,11 +1574,28 @@ async function handleIntervalsActivityEvent(
         );
       }
      } catch (e) {
-      console.error(
-        `${logPrefix}: auto-label failed activityId=${activityId}:`,
-        e instanceof Error ? e.message : String(e),
-        `stack=${flattenStack(e)}`,
-      );
+      if (isActivityWriteScopeError(e)) {
+        // Missing ACTIVITY:WRITE: record it so later webhooks skip the
+        // PUT and the user gets prompted to reconnect (user-notices.ts).
+        // Info, not error — this is a known, user-fixable state, and
+        // error-logging it per upload is the noise this replaces.
+        const fresh = await getUserSettings(env.OAUTH_KV, userId);
+        await setUserSettings(env.OAUTH_KV, userId, {
+          ...fresh,
+          autoLabelScopeMissingAt: Date.now(),
+        });
+        log.info(
+          "intervals/webhook",
+          { ...webhookFields, activityId },
+          "auto-label blocked: ACTIVITY:WRITE missing, recorded for reconnect prompt",
+        );
+      } else {
+        console.error(
+          `${logPrefix}: auto-label failed activityId=${activityId}:`,
+          e instanceof Error ? e.message : String(e),
+          `stack=${flattenStack(e)}`,
+        );
+      }
      }
     }
     if (strengthLoadEnabled) {
@@ -2727,8 +2755,25 @@ async function loginViaOAuth(
   if (provider === "withings") {
     await autoEnableWithingsHevySync(env.OAUTH_KV, userId, "hevy");
   }
+  if (provider === "intervals") {
+    await clearAutoLabelScopeMissing(env.OAUTH_KV, userId);
+  }
 
   return { ok: true, userId, displayName, linked };
+}
+
+// A fresh Intervals grant supersedes any recorded missing-scope state:
+// clear autoLabelScopeMissingAt so auto-label resumes and the reconnect
+// prompt stops. If the new grant still lacks ACTIVITY:WRITE, the next
+// webhook 403 re-records it.
+async function clearAutoLabelScopeMissing(
+  kv: KVNamespace,
+  userId: string,
+): Promise<void> {
+  const settings = await getUserSettings(kv, userId);
+  if (settings.autoLabelScopeMissingAt === undefined) return;
+  const { autoLabelScopeMissingAt: _cleared, ...rest } = settings;
+  await setUserSettings(kv, userId, rest);
 }
 
 // Auto-enable Withings→Hevy sync when the missing counterpart provider is
@@ -3067,6 +3112,7 @@ export function renderProviderSyncRows(
   strengthLoadFromRpe?: boolean,
   lapSettingsOff?: string[] | null,
   autoTagGear?: boolean,
+  autoLabelScopeMissing?: boolean,
 ): string {
   const active = new Set(activeProviders(env).map((p) => p.name));
   const rows = syncsForSource(source).filter((s) => active.has(s.dest));
@@ -3114,6 +3160,12 @@ export function renderProviderSyncRows(
       sameProvider && enabled && lapSettingsOff && lapSettingsOff.length > 0
         ? `<p class="sync-warning">Turn on "Use Laps for Intervals" and "Keep All Laps" in Intervals.icu Settings for ${escape(lapSettingsOff.join(", "))} — auto-label needs watch laps, not auto-detected intervals.</p>`
         : "";
+    // Auto-label only: the Intervals grant lacks ACTIVITY:WRITE, so
+    // labeling is paused until the user reconnects (user-notices.ts).
+    const scopeWarning =
+      sameProvider && enabled && autoLabelScopeMissing
+        ? `<p class="sync-warning">Auto-label is paused: your Intervals.icu connection is missing the ACTIVITY:WRITE permission. Disconnect and reconnect Intervals.icu above, approving all permissions, to resume labeling.</p>`
+        : "";
     return `
       <form method="POST" action="/settings/sync-toggle" class="sync-toggle-row">
         <input type="hidden" name="source" value="${escape(sync.source)}" />
@@ -3123,6 +3175,7 @@ export function renderProviderSyncRows(
         ${fieldsLine}
         ${notesLines}
         ${lapWarning}
+        ${scopeWarning}
         ${disabledHint}
       </form>`;
   }).join("\n");
@@ -3401,6 +3454,7 @@ async function renderSettingsPage(
           userSettings.strengthLoadFromRpe,
           lapSettingsOff,
           userSettings.autoTagGear,
+          userSettings.autoLabelScopeMissingAt !== undefined,
         );
         const webhookBlock =
           ui.name === "hevy" && hevyWebhookToken

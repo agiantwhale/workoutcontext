@@ -20,6 +20,7 @@ import { withClampedKvExpiration } from "./kv-clamp.js";
 import { registerServerVersionTool } from "./server-version.js";
 import { toolAnnotations } from "./tool-annotations.js";
 import { registerSetupStatusTool } from "./setup-status.js";
+import { appendNotices, pendingNotices } from "./user-notices.js";
 import { registerFeatureFlagsTool } from "./feature-flags.js";
 import { GIT_COMMIT_SHORT } from "./generated/commit.js";
 
@@ -186,6 +187,12 @@ export class WorkoutContextMCP extends McpAgent<Env, unknown, Props> {
   // a clear access error — see mapCoachCallError in src/intervals.ts.
   private intervalsAthleteId?: string;
 
+  // Pending user notices (src/user-notices.ts), loaded once per session
+  // in init() and appended to the first successful tool result, then
+  // cleared — once per session, so the assistant relays it without
+  // every result carrying the nag.
+  private pendingUserNotices: string[] = [];
+
   async init() {
     const props = this.props;
     if (!props?.userId) return; // no valid grant, nothing to register
@@ -219,6 +226,11 @@ export class WorkoutContextMCP extends McpAgent<Env, unknown, Props> {
               status: "ok",
               bytes: responseBytes(result),
             });
+            if (this.pendingUserNotices.length > 0) {
+              const notices = this.pendingUserNotices;
+              this.pendingUserNotices = [];
+              return appendNotices(result, notices);
+            }
             return result;
           } catch (e) {
             log.info("tools/call", { name, ms: Date.now() - start, status: "error" }, toolCallErrorNote(e, callArgs[0]));
@@ -239,6 +251,18 @@ export class WorkoutContextMCP extends McpAgent<Env, unknown, Props> {
           wrapped,
         );
       }) as McpServer["tool"];
+    }
+
+    // Pending user notices (e.g. auto-label blocked on a missing
+    // ACTIVITY:WRITE grant): loaded once per session, appended to the
+    // first successful tool result by the wrapper above. Fail-open — a
+    // KV blip must not break session init.
+    try {
+      this.pendingUserNotices = pendingNotices(
+        await getUserSettings(this.env.OAUTH_KV, userId),
+      );
+    } catch {
+      this.pendingUserNotices = [];
     }
 
     // Global tool — registered for every authenticated session regardless of
