@@ -3239,7 +3239,6 @@ export function renderProviderSyncRows(
       <form method="POST" action="/settings/cadence-sync-toggle" class="sync-toggle-row">
         <input type="hidden" name="enabled" value="${nextValue}" />
         <button type="submit" class="sync-row"${disabled ? " disabled" : ""} aria-label="${escape(`${action} strength workouts sync to Cadence`)}">${escape(`${stateEmoji} Strength workouts → Cadence`)}</button>
-        <p class="sync-fields">Custom Intervals.icu fields: <code>CadenceStrength</code></p>
         <p class="sync-fields">Strength events created while this is on carry the Cadence plan comment, so <a href="https://apps.apple.com/app/id6811872692" target="_blank" rel="noopener noreferrer">Cadence</a> renders the planned workout.</p>
         ${intervalsDisconnected ? `<p class="sync-hint">Connect Intervals.icu to enable.</p>` : ""}
         ${!intervalsDisconnected && fieldMissing && !enabled ? `<p class="sync-hint">No CadenceStrength field on your Intervals.icu athlete — Cadence creates it the first time you save a strength session in the app. Log one there, then come back to turn this on.</p>` : ""}
