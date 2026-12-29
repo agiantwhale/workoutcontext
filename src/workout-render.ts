@@ -1073,16 +1073,6 @@ function deepMerge(
     }
     return out;
   }
-  // Scalar patch into a single-key object (Dec 26, 2026 prod: caller
-  // patched a step target with scalar watts: 525 where the stored
-  // target was an object; the guard rejected and the caller retried).
-  // When base is an object with exactly one key, coerce the scalar to
-  // {thatKey: scalar} — unambiguous. Multi-key objects stay a shape
-  // error below.
-  if (isPlainObject(base) && Object.keys(base).length === 1) {
-    const onlyKey = Object.keys(base)[0];
-    return { [onlyKey]: patch };
-  }
   // Scalar patch: replace (or set a new key). Merging a scalar into an
   // object/array is a shape error.
   if (base !== undefined && (isPlainObject(base) || Array.isArray(base))) {
