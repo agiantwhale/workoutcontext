@@ -3134,7 +3134,14 @@ export function renderProviderSyncRows(
     ? "Automations:"
     : "Auto-sync to:";
 
-  const rowsHtml = rows.map((sync) => {
+  // Deprecated syncs are hidden entirely for users who don't have them
+  // on — no disabled row, no turn-on path. Users who do have one on
+  // still see the row (with the deprecation warning) so they can turn
+  // it off.
+  const visibleRows = rows.filter(
+    (sync) => sync.deprecated !== true || isSyncEnabled(syncs, sync.source, sync.dest),
+  );
+  const rowsHtml = visibleRows.map((sync) => {
     const destUi = PROVIDER_UIS.find((p) => p.name === sync.dest);
     const destLabel = destUi?.label ?? sync.dest;
     const enabled = isSyncEnabled(syncs, sync.source, sync.dest);
