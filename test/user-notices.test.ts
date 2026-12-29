@@ -72,3 +72,13 @@ test("appendNotices: no notices or no content array → passthrough", () => {
   assert.equal(appendNotices(weird, ["n"]), weird);
   assert.equal(appendNotices(null, ["n"]), null);
 });
+
+import { HEVY_SYNC_DEPRECATION_NOTICE } from "../src/user-notices.ts";
+
+test("pendingNotices: hevy sync on → deprecation notice; off → none", () => {
+  assert.deepEqual(pendingNotices({ syncs: { "hevy.intervals": true } }), [
+    HEVY_SYNC_DEPRECATION_NOTICE,
+  ]);
+  assert.deepEqual(pendingNotices({ syncs: { "hevy.intervals": false } }), []);
+  assert.match(HEVY_SYNC_DEPRECATION_NOTICE, /January 31, 2027/);
+});

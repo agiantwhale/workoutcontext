@@ -2003,6 +2003,14 @@ async function handleSettingsSyncToggle(
   }
 
   const current = await getUserSettings(env.OAUTH_KV, session.userId);
+  if (enabled && descriptor.deprecated && !isSyncEnabled(current.syncs, source, dest)) {
+    return renderSettingsPage(
+      env,
+      session,
+      source,
+      "That sync is deprecated and can no longer be turned on. Intervals.icu syncs Hevy natively (Settings \u2192 Connections) \u2014 use that instead.",
+    );
+  }
   await setUserSettings(env.OAUTH_KV, session.userId, {
     ...current,
     syncs: { ...(current.syncs ?? {}), [syncKey(source, dest)]: enabled },
@@ -3130,7 +3138,10 @@ export function renderProviderSyncRows(
     const destUi = PROVIDER_UIS.find((p) => p.name === sync.dest);
     const destLabel = destUi?.label ?? sync.dest;
     const enabled = isSyncEnabled(syncs, sync.source, sync.dest);
-    const disabled = !destConnected[sync.dest];
+    // Deprecated syncs can't be turned on by users who don't already
+    // have them on; users who do can still turn them off.
+    const deprecatedLocked = sync.deprecated === true && !enabled;
+    const disabled = !destConnected[sync.dest] || deprecatedLocked;
     const stateEmoji = enabled ? "🟢" : "⚪";
     const action = enabled ? "Turn off" : "Turn on";
     const nextValue = enabled ? "" : "1"; // submit flips: empty disables, "1" enables
@@ -3150,9 +3161,15 @@ export function renderProviderSyncRows(
     const notesLines = (sync.notes ?? [])
       .map((n) => `<p class="sync-fields">${renderNoteText(n)}</p>`)
       .join("\n");
-    const disabledHint = disabled
-      ? `<p class="sync-hint">Connect ${escape(destLabel)} to enable.</p>`
-      : "";
+    const disabledHint = deprecatedLocked
+      ? `<p class="sync-hint">Deprecated \u2014 no longer available to turn on. Intervals.icu syncs Hevy natively (Settings \u2192 Connections).</p>`
+      : disabled
+        ? `<p class="sync-hint">Connect ${escape(destLabel)} to enable.</p>`
+        : "";
+    const deprecationWarning =
+      sync.deprecated === true && enabled
+        ? `<p class="sync-warning">This sync is deprecated and will be turned off on January 31, 2027. Connect Hevy in Intervals.icu Settings \u2192 Connections, then turn this off to avoid duplicate workouts.</p>`
+        : "";
     // Auto-label only: bold red warning when the feature is ON but the
     // athlete's Intervals sport settings don't use laps — labeling will
     // skip/mislabel until they turn both checkboxes on.
@@ -3176,6 +3193,7 @@ export function renderProviderSyncRows(
         ${notesLines}
         ${lapWarning}
         ${scopeWarning}
+        ${deprecationWarning}
         ${disabledHint}
       </form>`;
   }).join("\n");
