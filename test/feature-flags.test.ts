@@ -71,22 +71,18 @@ test("disabling always works, even disconnected", () => {
   assert.deepEqual(changed, ["hevyToIntervals", "autoTagGear"]);
 });
 
-test("cadence stamp enable is fail-closed on the field check", () => {
+test("cadence stamp is deprecated: cannot turn on from off, can turn off", () => {
   assert.throws(
-    () => applyFeatureFlagUpdates({}, { cadenceStrengthSync: true }, ALL, false),
-    /no CadenceStrength field/,
-  );
-  assert.throws(
-    () => applyFeatureFlagUpdates({}, { cadenceStrengthSync: true }, ALL, null),
-    /couldn't check/,
+    () => applyFeatureFlagUpdates({}, { cadenceStrengthSync: true }, ALL, true),
+    /deprecated .* can no longer be turned on/,
   );
   const { settings } = applyFeatureFlagUpdates(
-    {},
     { cadenceStrengthSync: true },
-    ALL,
-    true,
+    { cadenceStrengthSync: false },
+    new Set<ProviderName>(),
+    null,
   );
-  assert.equal(settings.cadenceStrengthSync, true);
+  assert.equal(settings.cadenceStrengthSync, false);
 });
 
 test("no-op flip reports no change but still validates", () => {

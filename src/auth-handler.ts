@@ -2153,6 +2153,14 @@ async function handleSettingsCadenceSyncToggle(
   }
 
   const current = await getUserSettings(env.OAUTH_KV, session.userId);
+  if (enabled && current.cadenceStrengthSync !== true) {
+    return renderSettingsPage(
+      env,
+      session,
+      "hevy",
+      "The Cadence strength stamp is deprecated with the Hevy \u2192 Intervals.icu sync and can no longer be turned on.",
+    );
+  }
   await setUserSettings(env.OAUTH_KV, session.userId, {
     ...current,
     cadenceStrengthSync: enabled,
@@ -3134,7 +3142,14 @@ export function renderProviderSyncRows(
     ? "Automations:"
     : "Auto-sync to:";
 
-  const rowsHtml = rows.map((sync) => {
+  // Deprecated syncs are hidden entirely for users who don't have them
+  // on — no disabled row, no turn-on path. Users who do have one on
+  // still see the row (with the deprecation warning) so they can turn
+  // it off.
+  const visibleRows = rows.filter(
+    (sync) => sync.deprecated !== true || isSyncEnabled(syncs, sync.source, sync.dest),
+  );
+  const rowsHtml = visibleRows.map((sync) => {
     const destUi = PROVIDER_UIS.find((p) => p.name === sync.dest);
     const destLabel = destUi?.label ?? sync.dest;
     const enabled = isSyncEnabled(syncs, sync.source, sync.dest);
@@ -3210,7 +3225,9 @@ export function renderProviderSyncRows(
   // interactive so it can always be turned off; a null
   // cadenceFieldExists (check failed) fails open — the POST enforces.
   let cadenceRow = "";
-  if (source === "hevy" && active.has("intervals")) {
+  // Hidden under the same rule as its parent sync: only users who
+  // already have the stamp on see the row (so they can turn it off).
+  if (source === "hevy" && active.has("intervals") && cadenceStrengthSync === true) {
     const enabled = cadenceStrengthSync === true;
     const intervalsDisconnected = !destConnected["intervals"];
     const fieldMissing = cadenceFieldExists === false;
@@ -3222,8 +3239,7 @@ export function renderProviderSyncRows(
       <form method="POST" action="/settings/cadence-sync-toggle" class="sync-toggle-row">
         <input type="hidden" name="enabled" value="${nextValue}" />
         <button type="submit" class="sync-row"${disabled ? " disabled" : ""} aria-label="${escape(`${action} strength workouts sync to Cadence`)}">${escape(`${stateEmoji} Strength workouts → Cadence`)}</button>
-        <p class="sync-fields">Custom Intervals.icu fields: <code>CadenceStrength</code></p>
-        <p class="sync-fields">Stamps the done sets — rendered from the Hevy workout via the checked Hevy→Cadence map — onto the synced Intervals activity, so <a href="https://apps.apple.com/app/id6811872692" target="_blank" rel="noopener noreferrer">Cadence</a> renders the logged sets. Strength events created while this is on also carry the Cadence plan comment, so Cadence renders the planned workout too.</p>
+        <p class="sync-fields">Strength events created while this is on carry the Cadence plan comment, so <a href="https://apps.apple.com/app/id6811872692" target="_blank" rel="noopener noreferrer">Cadence</a> renders the planned workout.</p>
         ${intervalsDisconnected ? `<p class="sync-hint">Connect Intervals.icu to enable.</p>` : ""}
         ${!intervalsDisconnected && fieldMissing && !enabled ? `<p class="sync-hint">No CadenceStrength field on your Intervals.icu athlete — Cadence creates it the first time you save a strength session in the app. Log one there, then come back to turn this on.</p>` : ""}
         ${!intervalsDisconnected && fieldMissing && enabled ? `<p class="sync-hint">The CadenceStrength field is no longer on your Intervals.icu athlete — stamps are skipped until Cadence recreates it (it does so when you save a strength session).</p>` : ""}

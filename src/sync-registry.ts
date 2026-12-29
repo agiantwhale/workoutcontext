@@ -284,7 +284,7 @@ const BOOLEAN_FLAGS: FeatureFlagDescriptor[] = [
     key: "cadenceStrengthSync",
     label: "Cadence strength stamp",
     description:
-      "Stamp the CadenceStrength custom field onto Hevy-synced Intervals.icu activities so Cadence renders the logged sets. Sub-option of the Hevy \u2192 Intervals.icu strength sync; enabling requires the CadenceStrength field to already exist on your Intervals.icu athlete (Cadence creates it on first save). Default off.",
+      "DEPRECATED with the Hevy \u2192 Intervals.icu strength sync (turns off January 31, 2027): stamp the CadenceStrength custom field onto Hevy-synced Intervals.icu activities so Cadence renders the logged sets. Can no longer be turned on; if it is on for you, it stops with the sync.",
     requires: ["hevy", "intervals"],
     read: (s) => s.cadenceStrengthSync === true,
     write: (s, enabled) => {
@@ -370,6 +370,12 @@ export function applyFeatureFlagUpdates(
         continue;
       }
       if (flag.key === "cadenceStrengthSync") {
+        if (!flag.read(settings)) {
+          refusals.push(
+            "cadenceStrengthSync: deprecated with the Hevy \u2192 Intervals.icu sync and can no longer be turned on.",
+          );
+          continue;
+        }
         if (cadenceField === false) {
           refusals.push(
             "cadenceStrengthSync: no CadenceStrength field on your Intervals.icu athlete yet \u2014 Cadence creates it the first time you save a strength session in the app.",
