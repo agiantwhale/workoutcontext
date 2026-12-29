@@ -46,6 +46,13 @@ export interface SyncDescriptor {
   // "values are computed as X" that don't fit the customFields semantic
   // (which is strictly "fields the user has to provision").
   notes?: readonly string[];
+  // Deprecated sync (Dec 29, 2026: hevy→intervals, superseded by
+  // Intervals' native Hevy integration). Deprecated syncs are off by
+  // default for new signups, cannot be turned on by users who don't
+  // already have them on (settings form + feature-flags tool refuse),
+  // and users who do have them on get a per-session migration notice
+  // (src/user-notices.ts). Turning off is always allowed.
+  deprecated?: boolean;
 }
 
 export const SYNCS: readonly SyncDescriptor[] = [
@@ -79,15 +86,16 @@ export const SYNCS: readonly SyncDescriptor[] = [
     // workout structure. Live sync requires the user to paste the
     // /settings webhook URL + Authorization header into Hevy.
     contentLabel: "Strength workouts",
+    deprecated: true,
     description:
-      "Sync Hevy strength workouts into Intervals.icu as activities with kg_lifted, icu_rpe, and a Foster sRPE training load. Requires pasting the /settings webhook URL + Authorization header into Hevy. Turn off if you enable Intervals native Hevy integration, or workouts duplicate. On by default for new signups.",
+      "DEPRECATED: sync Hevy strength workouts into Intervals.icu. Intervals.icu now syncs Hevy natively (Settings → Connections) — use that instead. This sync will be turned off on January 31, 2027, is off by default for new signups, and can no longer be turned on; if it is on for you, migrate to the native integration and turn this off to avoid duplicate workouts.",
     // The Cadence stamp is a sub-option of this sync (see the /settings
     // toggle under the Hevy card): same (source, dest), so it can't be
     // its own registry entry, and it writes a custom field — the field
     // must exist or the stamp is skipped (never a failed sync).
     customFields: ["CadenceStrength"],
     notes: [
-      "Intervals.icu now has its own native Hevy integration (Settings → Connections). If you enable that, turn this sync off — running both duplicates your strength workouts.",
+      "Deprecated: Intervals.icu now syncs Hevy natively (Settings → Connections), and this WorkoutContext sync will be turned off on January 31, 2027. Connect Hevy there, then turn this off — running both duplicates your strength workouts.",
       "Activity fields written: kg_lifted (total weight × reps), icu_rpe (average of working-set RPE, warmups excluded, rounded), icu_training_load (Foster sRPE × minutes ÷ 10, lands strength on the same fitness/fatigue curve as cycling/running TSS).",
       "icu_training_load is only stamped on activities created by this sync — if a wearable (Garmin / Strava / etc.) already uploaded an HR-bearing activity in the same window, Intervals's HR-derived HRSS is left alone.",
     ],
@@ -122,11 +130,11 @@ export function syncKey(source: ProviderName, dest: ProviderName): string {
   return `${source}.${dest}`;
 }
 
-// All syncs enabled — used as the initial UserSettings.syncs for new signups
-// so every sync is on by default. Derived from the registry so new entries
-// light up automatically.
+// Syncs enabled for new signups — every sync on by default except
+// deprecated ones, which new users must not start on. Derived from the
+// registry so new entries light up automatically.
 export const DEFAULT_SYNCS: Record<string, boolean> = Object.fromEntries(
-  SYNCS.map((s) => [syncKey(s.source, s.dest), true]),
+  SYNCS.map((s) => [syncKey(s.source, s.dest), s.deprecated !== true]),
 );
 
 // A missing key, a missing dict, or an explicit false all resolve to false.
@@ -351,6 +359,13 @@ export function applyFeatureFlagUpdates(
       if (missing.length > 0) {
         refusals.push(
           `${flag.key}: connect ${missing.map((p) => PROVIDER_LABELS[p]).join(" and ")} first \u2014 ${flag.label} needs ${missing.length === 1 ? "it" : "them"}.`,
+        );
+        continue;
+      }
+      const sync = SYNCS.find((s) => syncArgName(s.source, s.dest) === flag.key);
+      if (sync?.deprecated && !flag.read(settings)) {
+        refusals.push(
+          `${flag.key}: this sync is deprecated and can no longer be turned on. Intervals.icu syncs Hevy natively (Settings \u2192 Connections) \u2014 use that instead.`,
         );
         continue;
       }

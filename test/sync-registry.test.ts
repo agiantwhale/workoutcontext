@@ -88,3 +88,44 @@ test("lapSettingsOffSports: all on / malformed input → no warning", () => {
   assert.deepEqual(lapSettingsOffSports("nope"), []);
   assert.deepEqual(lapSettingsOffSports([null, 42, {}]), []);
 });
+
+// Hevy→intervals deprecation (Dec 29, 2026): off by default for new
+// signups, cannot be turned on by users who don't have it on, existing
+// on-users keep it until the Jan 31, 2027 shutoff.
+import { applyFeatureFlagUpdates } from "../src/sync-registry.ts";
+
+test("deprecated hevy→intervals is off by default, others stay on", () => {
+  assert.equal(DEFAULT_SYNCS["hevy.intervals"], false);
+  assert.equal(DEFAULT_SYNCS["withings.intervals"], true);
+  assert.equal(lookupSync("hevy", "intervals")?.deprecated, true);
+});
+
+test("feature flags refuse turning deprecated sync on from off", () => {
+  assert.throws(
+    () =>
+      applyFeatureFlagUpdates(
+        { syncs: { "hevy.intervals": false } },
+        { hevyToIntervals: true },
+        new Set(["hevy", "intervals"]),
+        null,
+      ),
+    /deprecated and can no longer be turned on/,
+  );
+});
+
+test("feature flags allow turning deprecated sync off, and re-affirming on", () => {
+  const off = applyFeatureFlagUpdates(
+    { syncs: { "hevy.intervals": true } },
+    { hevyToIntervals: false },
+    new Set(),
+    null,
+  );
+  assert.equal(off.settings.syncs?.["hevy.intervals"], false);
+  const stillOn = applyFeatureFlagUpdates(
+    { syncs: { "hevy.intervals": true } },
+    { hevyToIntervals: true },
+    new Set(["hevy", "intervals"]),
+    null,
+  );
+  assert.equal(stillOn.settings.syncs?.["hevy.intervals"], true);
+});
