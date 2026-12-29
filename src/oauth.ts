@@ -194,8 +194,12 @@ export function makeAccessTokenGetter(
             // instead of failing the tool call; only rethrow if nothing
             // fresh appears.
             if (!String(err).includes("601")) throw err;
-            for (let i = 0; i < 5; i++) {
-              await new Promise((r) => setTimeout(r, 1000));
+            // Backoff poll ~15s total (Dec 29, 2026: the flat 5x1s poll
+            // outlasted once — sibling save landed after 5s, consistent
+            // with KV eventual consistency). Still bounded: a genuinely
+            // dead refresh token surfaces within ~15s.
+            for (const waitMs of [1000, 1000, 2000, 3000, 4000, 4000]) {
+              await new Promise((r) => setTimeout(r, waitMs));
               current = (await load()) ?? current;
               if (tokenIsFresh(current)) return current;
             }

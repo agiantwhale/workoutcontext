@@ -292,6 +292,22 @@ export function mapCoachCallError(
   return e;
 }
 
+// Delete idempotency (Dec 29, 2026): deleting an already-gone event or
+// activity 404s upstream, which callers read as failure and retry.
+// Treat 404 as success with already_deleted so deletes are safely
+// retryable; every other error passes through.
+export async function deleteIdempotent(
+  run: () => Promise<unknown>,
+): Promise<boolean> {
+  try {
+    await run();
+    return false;
+  } catch (e) {
+    if (e instanceof IntervalsHttpError && e.status === 404) return true;
+    throw e;
+  }
+}
+
 // === Shared Intervals client + labeler flow (webhook fan-out + MCP tool) ===
 //
 // The webhook fan-out (src/auth-handler.ts) runs the labeler for a user
@@ -1349,8 +1365,10 @@ export function registerIntervalsTools(
     "Permanently delete a completed activity by id. There is no undo, so confirm the id with intervals_list_activities or intervals_get_activity first. Strava-sourced activities cannot be deleted via the API (422).",
     { activityId: z.string().min(1) },
     async ({ activityId }) => {
-      await intervalsFetch(`/activity/${enc(activityId)}`, { method: "DELETE" });
-      return ok({ deleted: activityId });
+      const already = await deleteIdempotent(() =>
+        intervalsFetch(`/activity/${enc(activityId)}`, { method: "DELETE" }),
+      );
+      return ok({ deleted: activityId, ...(already ? { already_deleted: true } : {}) });
     },
   );
 
@@ -1732,7 +1750,7 @@ export function registerIntervalsTools(
 
   server.tool(
     "intervals_get_activity_power_curve",
-    "Get the power curve for an activity. Optionally apply a fatigue model (kj0/kj1).",
+    "Get the power curve for an activity. Optionally apply a fatigue model (kj0/kj1) — only when the athlete has that model configured; requesting kj0/kj1 for an athlete without one returns 422, in which case retry without fatigue.",
     {
       activityId: z.string().min(1),
       fatigue: z
@@ -1894,7 +1912,7 @@ export function registerIntervalsTools(
 
   server.tool(
     "intervals_update_activity_streams",
-    "Replace or patch the raw streams of an activity.",
+    "Replace or patch the raw streams of an activity. If your replacement changes the number of data points (rows), include the `time` stream too — Intervals rejects row-count changes without it (422: \"The time stream is required if the number of data points (rows) is changing\").",
     {
       activityId: z.string().min(1),
       streams: z
@@ -2326,13 +2344,14 @@ export function registerIntervalsTools(
     async (input) => {
       const {
         workout: workoutRaw,
-        caption,
+        caption: captionInput,
         hevy_routine_id: hevyRoutineIdRaw,
         cadence_strength: cadenceStrengthRaw,
         gear_id: gearId,
         athlete_id,
         ...rest
       } = input;
+      let caption = captionInput;
       // gear_id param: with a structured workout it becomes
       // meta.gear_id; otherwise (race events reject workout JSON) it
       // rides as a meta comment in the description.
@@ -2498,6 +2517,26 @@ export function registerIntervalsTools(
           verified,
           ...(cadence ? { cadence_strength: cadence.plan } : {}),
         });
+      }
+      // Caption on a non-workout event (NOTE etc.): there is no workout
+      // to caption, so the caption IS the prose — map it to description
+      // instead of rejecting (Dec 29, 2026; was "caption requires a
+      // workout"). Caption + description together is ambiguous: reject.
+      if (
+        caption !== undefined &&
+        workoutRaw === undefined &&
+        hevyRoutineIdRaw === undefined
+      ) {
+        if (rest.description !== undefined) {
+          throw workoutError(
+            "WORKOUT_VALIDATION",
+            "caption cannot be combined with a raw description.",
+            { has_caption: true, has_description: true },
+            "Pass one or the other — on a non-workout event the caption becomes the description.",
+          );
+        }
+        rest.description = caption;
+        caption = undefined;
       }
       if (workoutRaw === undefined && caption === undefined) {
         const cadence = await resolveCadenceComment({
@@ -2891,12 +2930,22 @@ export function registerIntervalsTools(
       } else {
         // Caption-only update.
         if (prevStored === null) {
-          throw workoutError(
-            "WORKOUT_NO_STORED_JSON",
-            `Event ${eventId} has no stored workout JSON — a caption-only update has nothing to re-render.`,
-            { event_id: eventId },
-            "Send a full workout first, or edit the description directly.",
+          // No structured workout (NOTE etc.): the caption is the prose,
+          // so it becomes the description (Dec 29, 2026). Plain PUT of
+          // the caller's fields + description; gear meta comment rides
+          // along when gear_id was passed.
+          const body: Record<string, unknown> = {
+            ...rest,
+            description:
+              gearId !== undefined
+                ? withGearMetaComment(caption, gearId)
+                : caption,
+          };
+          const data = await intervalsFetch(
+            `/athlete/${target}/events/${enc(eventId)}`,
+            { method: "PUT", body: JSON.stringify(body) },
           );
+          return ok(data);
         }
         // Re-rendering the stored workout would fail verification on a
         // race event just like a fresh workout would.
@@ -3005,10 +3054,12 @@ export function registerIntervalsTools(
     { eventId: z.coerce.string().min(1), athlete_id: athleteIdField },
     async ({ eventId, athlete_id }) => {
       const target = coachTarget(athlete_id, "intervals_delete_event");
-      await intervalsFetch(`/athlete/${target}/events/${enc(eventId)}`, {
-        method: "DELETE",
-      });
-      return ok({ deleted: eventId });
+      const already = await deleteIdempotent(() =>
+        intervalsFetch(`/athlete/${target}/events/${enc(eventId)}`, {
+          method: "DELETE",
+        }),
+      );
+      return ok({ deleted: eventId, ...(already ? { already_deleted: true } : {}) });
     },
   );
 

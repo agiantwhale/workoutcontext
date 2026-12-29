@@ -630,6 +630,21 @@ test("patch merge: zone change, meta change, section delete, step delete, append
   assert.equal(keyDeleted.meta?.planned_load, 42);
 });
 
+test("patch merge: scalar into single-key object coerces (Dec 26, 2026 watts case)", () => {
+  const stored = renderWorkoutDescription(parseWorkoutJson(THRESHOLD)).stored;
+  // target stored as {zone: 4}; patching target with a bare scalar
+  // means the one key inside.
+  const merged = applyWorkoutPatch(stored, {
+    sections: [{}, { steps: [{ target: 5 }] }],
+  }) as StoredWorkoutJson;
+  assert.equal(merged.sections[1].steps[0].target.zone, 5);
+  // Multi-key object stays a shape error.
+  assert.throws(
+    () => applyWorkoutPatch(stored, { meta: 5 }),
+    /\[WORKOUT_PATCH\]/,
+  );
+});
+
 test("patch merge: out-of-range delete and shape mismatches are WORKOUT_PATCH", () => {
   const stored = renderWorkoutDescription(parseWorkoutJson(THRESHOLD)).stored;
   assert.throws(
