@@ -2153,6 +2153,14 @@ async function handleSettingsCadenceSyncToggle(
   }
 
   const current = await getUserSettings(env.OAUTH_KV, session.userId);
+  if (enabled && current.cadenceStrengthSync !== true) {
+    return renderSettingsPage(
+      env,
+      session,
+      "hevy",
+      "The Cadence strength stamp is deprecated with the Hevy \u2192 Intervals.icu sync and can no longer be turned on.",
+    );
+  }
   await setUserSettings(env.OAUTH_KV, session.userId, {
     ...current,
     cadenceStrengthSync: enabled,
@@ -3217,7 +3225,9 @@ export function renderProviderSyncRows(
   // interactive so it can always be turned off; a null
   // cadenceFieldExists (check failed) fails open — the POST enforces.
   let cadenceRow = "";
-  if (source === "hevy" && active.has("intervals")) {
+  // Hidden under the same rule as its parent sync: only users who
+  // already have the stamp on see the row (so they can turn it off).
+  if (source === "hevy" && active.has("intervals") && cadenceStrengthSync === true) {
     const enabled = cadenceStrengthSync === true;
     const intervalsDisconnected = !destConnected["intervals"];
     const fieldMissing = cadenceFieldExists === false;
