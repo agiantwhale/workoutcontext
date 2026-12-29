@@ -325,7 +325,7 @@ function renderWelcomePage(env: Env, session: Session | null, mcpUrl: string): R
   const labelByName = new Map(activeUis.map((ui) => [ui.name, ui.label]));
   type SyncGroup = { source: ProviderName; contentLabel: string; dests: ProviderName[] };
   const groups = new Map<string, SyncGroup>();
-  for (const s of SYNCS) {
+  for (const s of SYNCS.filter((s) => !s.deprecated)) {
     if (!labelByName.has(s.source) || !labelByName.has(s.dest)) continue;
     const key = `${s.source}|${s.contentLabel}`;
     let g = groups.get(key);
@@ -409,7 +409,7 @@ function renderWelcomePage(env: Env, session: Session | null, mcpUrl: string): R
     <p class="muted">Use this URL in Claude.ai's <a href="https://claude.ai/customize/connectors" target="_blank" rel="noopener noreferrer">"Add custom connector"</a>, or paste it into your MCP client config (Claude Desktop, ChatGPT, or Gemini).</p>
 
     <h2 id="features">See it in action</h2>
-    <p><a href="/features">Browse example workflows</a> — screenshots of Claude reading your running playbook, building structured intervals.icu workouts that push straight to your Garmin / Coros watch, and authoring Hevy strength templates that sync back as training load.</p>
+    <p><a href="/features">Browse example workflows</a> — screenshots of Claude reading your running playbook, building structured intervals.icu workouts that push straight to your Garmin / Coros watch, and authoring Hevy strength templates that land as training load.</p>
 
     <h2 id="providers">Supported providers</h2>
     <ul class="providers">
@@ -590,8 +590,8 @@ function renderFeaturesPage(): Response {
       <img src="/screenshots/hevy_strength_template.webp" alt="A Hevy strength routine drafted by Claude with exercises, sets, and target weights" loading="lazy" />
     </figure>
 
-    <h2>Hevy → Intervals.icu, automatically</h2>
-    <p>Once you finish a Hevy session, the built-in <a href="/settings">Hevy → Intervals.icu sync</a> mirrors it across as a structured activity — duration, exercises, set-level detail — so your training load chart reflects the strength work, not just the runs and rides. No cron, no polling: Hevy webhooks fire the moment you save.</p>
+    <h2>Strength work that counts as training load</h2>
+    <p>Intervals.icu syncs Hevy natively now (Settings → Connections), so finished sessions land as structured activities on their own. WorkoutContext's opt-in strength-load automation then stamps a training load from session-RPE on lifts that arrive without one — so your fitness and fatigue numbers reflect the strength work, not just the runs and rides.</p>
     <figure class="feature-shot">
       <img src="/screenshots/hevy_strength_sync.webp" alt="A finished Hevy strength workout mirrored into intervals.icu as a structured activity" loading="lazy" />
     </figure>
