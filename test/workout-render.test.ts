@@ -837,8 +837,46 @@ test("verifyWorkoutEvent: swim duration 10x too long still fails the cap", () =>
         eventId: 123,
         description: event.description as string,
       }),
-    /exceeds the sanity cap 671/,
+    /exceeds the sanity cap 1118/,
   );
+});
+
+test("verifyWorkoutEvent: beginner swim at ~31 min/km verifies under the cap", () => {
+  // Prod case (Dec 29, 2026, athlete i874132): 1500m easy swim derived
+  // 2820s (31.3 min/km) and tripped the old 2700s/mi cap. Beginner
+  // freestyle at easy zones legitimately derives this slow.
+  const workout = {
+    version: 1,
+    sport: "Swim",
+    target_metric: "pace",
+    sections: [
+      {
+        name: "Continuous",
+        steps: [
+          { distance: { m: 1400 }, target: { zone: 1 }, type: "work" },
+          { distance: { m: 100 }, target: { zone: 1 }, type: "recovery" },
+        ],
+      },
+    ],
+  };
+  const stored = renderWorkoutDescription(parseWorkoutJson(workout)).stored;
+  const event = serverEvent(stored, {
+    moving_time: 2820,
+    workout_doc: {
+      duration: 2820,
+      distance: 1500,
+      steps: [
+        { duration: 2632, distance: 1400 },
+        { duration: 188, distance: 100 },
+      ],
+    },
+  });
+  const verified = verifyWorkoutEvent(event, stored, {
+    eventId: 175210457,
+    description: event.description as string,
+  });
+  assert.equal(verified.steps.expected, 2);
+  assert.equal(verified.steps.actual, 2);
 });
 
 test("canonicalJsonStringify: key order does not matter, array order does", () => {
