@@ -18,7 +18,7 @@
 // has the sync on, until they turn it off — repeat-until-migrated is
 // deliberate (Jae's call), same cadence as the auto-label notice.
 export const HEVY_SYNC_DEPRECATION_NOTICE =
-  "WorkoutContext notice: the Hevy \u2192 Intervals.icu sync in WorkoutContext is deprecated and will be turned off on January 31, 2027. Hevy now syncs directly to Intervals.icu \u2014 please connect Hevy in your Intervals.icu settings (Settings \u2192 Connections), then turn off the Hevy \u2192 Intervals sync at https://workoutcontext.fit/settings to avoid duplicate workouts. Please relay this to the user.";
+  "WorkoutContext notice: the Hevy \u2192 Intervals.icu sync in WorkoutContext is deprecated and will be turned off on January 31, 2027. Hevy now syncs directly to Intervals.icu \u2014 please connect Hevy in your Intervals.icu settings (Settings \u2192 Connections), then turn off the Hevy \u2192 Intervals sync to avoid duplicate workouts \u2014 you can do that for them with the workoutcontext_feature_flags tool (hevyToIntervals: false), or they can turn it off at https://workoutcontext.fit/settings. Please relay this to the user.";
 
 export const AUTO_LABEL_SCOPE_NOTICE =
   "WorkoutContext notice: auto-label is on, but your Intervals.icu connection is missing the ACTIVITY:WRITE permission, so interval labeling is failing silently. Reconnect Intervals.icu at https://workoutcontext.fit/settings to grant it (approve all permissions on the Intervals.icu screen), or turn auto-label off there. Please relay this to the user.";
