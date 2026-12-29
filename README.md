@@ -39,9 +39,10 @@ same server, MIT licensed. Full tool catalog:
   paired plan, gear auto-tagging from the planned workout, and
   strength training load from session-RPE when a lift arrives without
   one.
-- **Cross-provider syncs** (Hevy → Intervals.icu, Withings →
-  Intervals.icu/Hevy) in real time via webhooks, with per-sync
-  toggles in Settings.
+- **Cross-provider syncs** (Withings → Intervals.icu/Hevy) in real
+  time via webhooks, with per-sync toggles in Settings. (The Hevy →
+  Intervals.icu sync is deprecated — Intervals.icu syncs Hevy natively
+  now — and turns off January 31, 2027.)
 - Hosts the standard OAuth 2.1 endpoints (`/authorize`, `/token`,
   `/register`) that MCP clients expect, with a UUID-based identity
   model so providers link to one account.

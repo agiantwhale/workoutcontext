@@ -175,13 +175,13 @@ export function renderHevyMcpPage(catalog: CatalogTool[]): MarketingPage {
     path: "/hevy-mcp",
     label: "Hevy",
     title: "Hevy MCP Server for Claude & ChatGPT",
-    description: `Free hosted Hevy MCP server: ${n} tools so Claude or ChatGPT can read your strength history, build Hevy routines with real weights, and sync lifts into Intervals.icu training load.`,
+    description: `Free hosted Hevy MCP server: ${n} tools so Claude or ChatGPT can read your strength history, build Hevy routines with real weights, and count lifts toward Intervals.icu training load.`,
     h1: "Hevy MCP server — strength training your assistant actually knows",
-    intro: `WorkoutContext gives Claude, ChatGPT, or Gemini <strong>${n} Hevy tools</strong>: your workout history, routines, and exercise templates, readable and writable from the conversation. Plan a lifting block around your running, progress weights from your actual set history, and have finished sessions land in Intervals.icu as training load — automatically.`,
+    intro: `WorkoutContext gives Claude, ChatGPT, or Gemini <strong>${n} Hevy tools</strong>: your workout history, routines, and exercise templates, readable and writable from the conversation. Plan a lifting block around your running, progress weights from your actual set history, and have finished sessions count toward Intervals.icu training load.`,
     capabilities: [
       "<strong>Read your lifting history</strong> — workouts with set-level detail (weight, reps, RPE), routines, exercise templates, body measurements.",
       "<strong>Build and edit routines</strong> — working weights informed by your recent sets, not guesses; schedule a routine onto your Intervals.icu calendar as a strength session with the full prescription rendered in.",
-      "<strong>Hevy → Intervals.icu sync</strong> — finished sessions mirror across the moment you save them (webhook, no polling), so your training-load chart reflects strength work, not just runs and rides.",
+      "<strong>Pairs with Intervals.icu's native Hevy sync</strong> — connect Hevy in Intervals.icu (Settings → Connections) and finished sessions land there on their own; WorkoutContext reads both sides in one conversation.",
       "<strong>Strength load from RPE</strong> — opt-in: lifts that arrive without a training load get one from session-RPE (mean working-set RPE × duration ÷ 10), so strength counts in your fitness/fatigue numbers.",
       "<strong>One conversation for run + lift</strong> — connect Intervals.icu too and your assistant plans both against the same recovery data, instead of stacking a heavy leg day before your long run.",
     ],
@@ -205,7 +205,7 @@ export function renderHevyMcpPage(catalog: CatalogTool[]): MarketingPage {
       {
         question: "Can it sync Hevy workouts to Intervals.icu?",
         answer:
-          "Yes. The built-in Hevy → Intervals.icu sync mirrors finished sessions in real time via webhook, including set-level detail. If you use Intervals.icu's native Hevy integration instead, turn the WorkoutContext sync off to avoid duplicates.",
+          "Intervals.icu syncs Hevy natively — connect Hevy under Settings → Connections there and finished sessions appear automatically, with set-level detail. WorkoutContext's own Hevy → Intervals.icu sync is deprecated and turns off January 31, 2027; if it's still on for you, migrate to the native integration and turn ours off to avoid duplicates.",
       },
       {
         question: "Which AI assistants work with it?",
@@ -327,8 +327,8 @@ export function renderCompareOfficialPage(catalog: CatalogTool[]): MarketingPage
     ["Structured workouts", "Validated JSON with patch edits; syncs to Garmin/Coros via Intervals.icu", "DSL workout text"],
     ["Automatic interval labels", "Yes — labeled from the paired plan on upload", "No"],
     ["Gear auto-tagging", "Yes — from the planned workout", "No"],
-    ["Strength", "Hevy routines + sync; load from session-RPE", "Native strength-set read/log/edit"],
-    ["Cross-provider syncs", "Hevy → Intervals, Withings → Intervals/Hevy, real-time", "No"],
+    ["Strength", "Hevy routines; load from session-RPE", "Native strength-set read/log/edit"],
+    ["Cross-provider syncs", "Withings → Intervals/Hevy, real-time", "No"],
     ["Coaching-rules notes", "Bring your own (files/notes in your assistant)", "Built-in: rules stored in your Intervals library"],
     ["Coach access", "Yes — plan for athletes who've granted you access", "Yes — coaches' assistants supported"],
     ["Setup", "Hosted; sign in with Intervals.icu, no API key", "Hosted; OAuth, no API key"],
