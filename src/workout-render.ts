@@ -974,20 +974,33 @@ export function renderWorkoutDescription(
 export function extractWorkoutFromDescription(
   description: unknown,
 ): StoredWorkoutJson | null {
-  try {
-    if (typeof description !== "string") return null;
-    const start = description.indexOf(WORKOUT_COMMENT_PREFIX);
-    if (start === -1) return null;
-    const jsonStart = start + WORKOUT_COMMENT_PREFIX.length;
-    const end = description.indexOf(WORKOUT_COMMENT_SUFFIX, jsonStart);
-    if (end === -1) return null;
-    const parsed = storedWorkoutJsonSchema.safeParse(
-      JSON.parse(description.slice(jsonStart, end)),
-    );
-    return parsed.success ? parsed.data : null;
-  } catch {
-    return null;
+  if (typeof description !== "string") return null;
+  const start = description.indexOf(WORKOUT_COMMENT_PREFIX);
+  if (start === -1) return null;
+  const jsonStart = start + WORKOUT_COMMENT_PREFIX.length;
+  // Try every comment-close candidate, longest first. New writes escape
+  // '--' so the first close is the real one; legacy unescaped JSON may
+  // contain '--' (even '-->') inside strings, where only a later close
+  // parses. Candidates that don't parse/validate are skipped.
+  const ends: number[] = [];
+  for (
+    let i = description.indexOf(WORKOUT_COMMENT_SUFFIX, jsonStart);
+    i !== -1;
+    i = description.indexOf(WORKOUT_COMMENT_SUFFIX, i + 1)
+  ) {
+    ends.push(i);
   }
+  for (const end of ends.reverse()) {
+    try {
+      const parsed = storedWorkoutJsonSchema.safeParse(
+        JSON.parse(description.slice(jsonStart, end)),
+      );
+      if (parsed.success) return parsed.data;
+    } catch {
+      // Not this candidate — try the next-shorter one.
+    }
+  }
+  return null;
 }
 
 // ---------------------------------------------------------------------------

@@ -217,6 +217,13 @@ test("comment: '--' in JSON is escaped and round-trips exact", () => {
   assert.deepEqual(extractCadencePlan(comment), plan);
 });
 
+test("comment: legacy unescaped JSON still extracts", () => {
+  const plan = renderCadencePlanFromRoutine(cRoutine(), MAP);
+  plan.exercises[0].exercise.name = "A --> B -- C";
+  const legacy = `<!-- cadence-strength: ${JSON.stringify(plan)} -->`;
+  assert.deepEqual(extractCadencePlan(legacy), plan);
+});
+
 test("done field: compact JSON string, parses back", () => {
   const done = renderCadenceDoneFromWorkout(
     {

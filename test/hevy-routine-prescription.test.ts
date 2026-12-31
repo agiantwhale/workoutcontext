@@ -244,6 +244,13 @@ test("'--' in titles is escaped in the comment, round-trips exact", () => {
   assert.deepEqual(extractHevyRoutinePrescription(description), p);
 });
 
+test("legacy unescaped comment JSON still extracts", () => {
+  const p = buildPrescription();
+  p.routine_title = "A --> Squat -- Day";
+  const legacy = `prose\n\n<!-- workoutcontext: ${JSON.stringify(p)} -->`;
+  assert.deepEqual(extractHevyRoutinePrescription(legacy), p);
+});
+
 test("renderHevyRoutineDescription uses the caption as prose when given", () => {
   const p = buildPrescription();
   const { description } = renderHevyRoutineDescription(p, "lbs", "Log RPE on every set.");

@@ -120,6 +120,18 @@ test("'--' in caption/label/meta is escaped in the comment, round-trips exact", 
   assert.equal(extracted?.caption, caption);
 });
 
+test("legacy unescaped comment JSON still extracts (incl. '-->' in caption)", () => {
+  const caption = "| A | B |\n|---|---|\narrow --> here, range 270--275W";
+  const { stored } = renderWorkoutDescription(parseWorkoutJson(THRESHOLD), caption);
+  // Rebuild the description the old way: raw JSON.stringify, no escaping.
+  const legacy =
+    `${caption}\n\nWarmup\n- 2mi Z1 Power\n\n` +
+    `<!-- workoutcontext: ${JSON.stringify(stored)} -->`;
+  const extracted = extractWorkoutFromDescription(legacy);
+  assert.deepEqual(extracted, stored);
+  assert.equal(extracted?.caption, caption);
+});
+
 test("golden: no caption renders no first paragraph", () => {
   const { description } = renderWorkoutDescription(parseWorkoutJson(THRESHOLD));
   assert.ok(description.startsWith("Warmup\n- 2mi Z1 Power"));
