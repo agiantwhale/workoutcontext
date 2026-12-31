@@ -271,7 +271,9 @@ export function renderHevyRoutineDescription(
   weightUnit: string,
   caption?: string,
 ): { description: string; stored: HevyRoutinePrescription } {
-  const json = JSON.stringify(prescription);
+  // Escape '--' as '-\u002d' so titles containing it can't break the HTML
+  // comment. JSON.parse restores the exact string on extraction.
+  const json = JSON.stringify(prescription).replace(/--/g, "-\\u002d");
   if (json.includes("--")) {
     throw hevyRoutineError(
       "WORKOUT_RENDER",

@@ -453,12 +453,13 @@ export function renderCadenceDoneFromWorkout(
 
 // The plan JSON as a one-line HTML comment for an event description.
 // `<`/`>` are escaped as \u003c/\u003e (the spec's rule — the JSON lives
-// inside a comment) and `--` is rejected outright: it would break the
-// comment and the stored JSON.
+// inside a comment) and `--` as `-\u002d`, so names containing it can't
+// break the comment. JSON.parse restores the exact strings.
 export function cadencePlanComment(plan: CadencePlan): string {
   const json = JSON.stringify(plan)
     .replace(/</g, "\\u003c")
-    .replace(/>/g, "\\u003e");
+    .replace(/>/g, "\\u003e")
+    .replace(/--/g, "-\\u002d");
   if (json.includes("--")) {
     throw new Error(
       "Cadence plan JSON cannot be stored in a comment: it contains '--'.",

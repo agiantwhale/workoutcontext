@@ -100,6 +100,26 @@ test("golden: threshold workout renders exactly like the issue example", () => {
   assert.equal(stored.meta?.planned_load, 42);
 });
 
+test("'--' in caption/label/meta is escaped in the comment, round-trips exact", () => {
+  const caption = "| Blocks | Power |\n|---|---|\n| 1--2 | 270--275W |";
+  const w = parseWorkoutJson({
+    ...THRESHOLD,
+    meta: { planned_load: 42, source: "base--week" },
+  });
+  const { description, stored } = renderWorkoutDescription(w, caption);
+  // Visible caption is untouched.
+  assert.ok(description.startsWith(caption));
+  // The stored JSON slice carries no '--' (prefix/suffix excluded).
+  const jsonStart = description.indexOf("<!-- workoutcontext: ") + "<!-- workoutcontext: ".length;
+  const json = description.slice(jsonStart, description.lastIndexOf(" -->"));
+  assert.ok(!json.includes("--"), "stored JSON must not contain '--'");
+  assert.ok(json.includes("-\\u002d"), "escape must be present");
+  // Extraction restores the exact caption and meta.
+  const extracted = extractWorkoutFromDescription(description);
+  assert.deepEqual(extracted, stored);
+  assert.equal(extracted?.caption, caption);
+});
+
 test("golden: no caption renders no first paragraph", () => {
   const { description } = renderWorkoutDescription(parseWorkoutJson(THRESHOLD));
   assert.ok(description.startsWith("Warmup\n- 2mi Z1 Power"));
@@ -538,19 +558,6 @@ test("ramp ends: bare numbers fail with the custom message; valid ramps parse", 
   // Valid ramps parse — pct and watts.
   parseWorkoutJson(workout([step({ minutes: 10 }, { ramp: { from: { pct: 50 }, to: { pct: 75 } } })]));
   parseWorkoutJson(workout([step({ minutes: 10 }, { ramp: { from: { watts: 120 }, to: { watts: 200 } } })]));
-});
-
-test("validation: '--' in the JSON is rejected at render", () => {
-  assert.throws(
-    () =>
-      renderWorkoutDescription(
-        parseWorkoutJson({
-          ...THRESHOLD,
-          meta: { planned_load: 42, source: "a--b" },
-        }),
-      ),
-    /\[WORKOUT_RENDER\]/,
-  );
 });
 
 test("coerceWorkoutParam: JSON string parses, bad string fails clearly", () => {

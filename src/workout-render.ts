@@ -923,7 +923,10 @@ export function renderWorkoutDescription(
   } else {
     delete stored.caption;
   }
-  const json = JSON.stringify(stored);
+  // Escape '--' as '-\u002d' so captions/labels/meta containing it (e.g. a
+  // markdown table separator) can't break the HTML comment. JSON.parse
+  // restores the exact string on extraction, so this is lossless.
+  const json = JSON.stringify(stored).replace(/--/g, "-\\u002d");
   if (json.includes("--")) {
     throw workoutError(
       "WORKOUT_RENDER",
