@@ -233,6 +233,24 @@ test("renderHevyRoutineDescription produces prose + table + comment", () => {
   assert.ok(comment.includes('"routine_id":"3947898f-146d-49f9-9274-ed7b510a2bdd"'));
 });
 
+test("'--' in titles is escaped in the comment, round-trips exact", () => {
+  const p = buildPrescription();
+  p.routine_title = "A -- Squat Day";
+  p.exercises[0].title = "Smith -- Squat";
+  const { description } = renderHevyRoutineDescription(p, "lbs");
+  const comment = description.split("\n").at(-1) as string;
+  const json = comment.slice("<!-- workoutcontext: ".length, -" -->".length);
+  assert.ok(!json.includes("--"), "stored JSON must not contain '--'");
+  assert.deepEqual(extractHevyRoutinePrescription(description), p);
+});
+
+test("legacy unescaped comment JSON still extracts", () => {
+  const p = buildPrescription();
+  p.routine_title = "A --> Squat -- Day";
+  const legacy = `prose\n\n<!-- workoutcontext: ${JSON.stringify(p)} -->`;
+  assert.deepEqual(extractHevyRoutinePrescription(legacy), p);
+});
+
 test("renderHevyRoutineDescription uses the caption as prose when given", () => {
   const p = buildPrescription();
   const { description } = renderHevyRoutineDescription(p, "lbs", "Log RPE on every set.");

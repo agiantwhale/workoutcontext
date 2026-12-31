@@ -208,11 +208,20 @@ test("comment: one line, escaped, round-trips via extract", () => {
   assert.equal(extractCadencePlan(null), null);
 });
 
-test("comment: '--' in JSON throws", () => {
-  const bad = renderCadencePlanFromRoutine(cRoutine(), MAP);
-  // Force a '--' into a name to prove the guard fires.
-  bad.exercises[0].exercise.name = "A--B";
-  assert.throws(() => cadencePlanComment(bad), /--/);
+test("comment: '--' in JSON is escaped and round-trips exact", () => {
+  const plan = renderCadencePlanFromRoutine(cRoutine(), MAP);
+  plan.exercises[0].exercise.name = "A--B";
+  const comment = cadencePlanComment(plan);
+  const json = comment.slice("<!-- cadence-strength: ".length, -" -->".length);
+  assert.ok(!json.includes("--"), "stored JSON must not contain '--'");
+  assert.deepEqual(extractCadencePlan(comment), plan);
+});
+
+test("comment: legacy unescaped JSON still extracts", () => {
+  const plan = renderCadencePlanFromRoutine(cRoutine(), MAP);
+  plan.exercises[0].exercise.name = "A --> B -- C";
+  const legacy = `<!-- cadence-strength: ${JSON.stringify(plan)} -->`;
+  assert.deepEqual(extractCadencePlan(legacy), plan);
 });
 
 test("done field: compact JSON string, parses back", () => {

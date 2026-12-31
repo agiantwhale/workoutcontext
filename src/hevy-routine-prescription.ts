@@ -271,7 +271,9 @@ export function renderHevyRoutineDescription(
   weightUnit: string,
   caption?: string,
 ): { description: string; stored: HevyRoutinePrescription } {
-  const json = JSON.stringify(prescription);
+  // Escape '--' as '-\u002d' so titles containing it can't break the HTML
+  // comment. JSON.parse restores the exact string on extraction.
+  const json = JSON.stringify(prescription).replace(/--/g, "-\\u002d");
   if (json.includes("--")) {
     throw hevyRoutineError(
       "WORKOUT_RENDER",
@@ -305,20 +307,31 @@ export function renderHevyRoutineDescription(
 export function extractHevyRoutinePrescription(
   description: unknown,
 ): HevyRoutinePrescription | null {
-  try {
-    if (typeof description !== "string") return null;
-    const start = description.indexOf(HEVY_COMMENT_PREFIX);
-    if (start === -1) return null;
-    const jsonStart = start + HEVY_COMMENT_PREFIX.length;
-    const end = description.indexOf(HEVY_COMMENT_SUFFIX, jsonStart);
-    if (end === -1) return null;
-    const parsed = HevyRoutinePrescriptionSchema.safeParse(
-      JSON.parse(description.slice(jsonStart, end)),
-    );
-    return parsed.success ? parsed.data : null;
-  } catch {
-    return null;
+  if (typeof description !== "string") return null;
+  const start = description.indexOf(HEVY_COMMENT_PREFIX);
+  if (start === -1) return null;
+  const jsonStart = start + HEVY_COMMENT_PREFIX.length;
+  // Longest close candidate first, like extractWorkoutFromDescription:
+  // legacy unescaped JSON may contain '-->' inside strings.
+  const ends: number[] = [];
+  for (
+    let i = description.indexOf(HEVY_COMMENT_SUFFIX, jsonStart);
+    i !== -1;
+    i = description.indexOf(HEVY_COMMENT_SUFFIX, i + 1)
+  ) {
+    ends.push(i);
   }
+  for (const end of ends.reverse()) {
+    try {
+      const parsed = HevyRoutinePrescriptionSchema.safeParse(
+        JSON.parse(description.slice(jsonStart, end)),
+      );
+      if (parsed.success) return parsed.data;
+    } catch {
+      // Not this candidate — try the next-shorter one.
+    }
+  }
+  return null;
 }
 
 // --- Routine-ID extraction --------------------------------------------------

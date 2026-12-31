@@ -453,12 +453,13 @@ export function renderCadenceDoneFromWorkout(
 
 // The plan JSON as a one-line HTML comment for an event description.
 // `<`/`>` are escaped as \u003c/\u003e (the spec's rule — the JSON lives
-// inside a comment) and `--` is rejected outright: it would break the
-// comment and the stored JSON.
+// inside a comment) and `--` as `-\u002d`, so names containing it can't
+// break the comment. JSON.parse restores the exact strings.
 export function cadencePlanComment(plan: CadencePlan): string {
   const json = JSON.stringify(plan)
     .replace(/</g, "\\u003c")
-    .replace(/>/g, "\\u003e");
+    .replace(/>/g, "\\u003e")
+    .replace(/--/g, "-\\u002d");
   if (json.includes("--")) {
     throw new Error(
       "Cadence plan JSON cannot be stored in a comment: it contains '--'.",
@@ -605,12 +606,29 @@ export function extractCadencePlan(
   description: string | null | undefined,
 ): CadencePlan | null {
   if (!description) return null;
-  const matches = [...description.matchAll(/<!--\s*cadence-strength:\s*(\{.*?\})\s*-->/gs)];
-  if (matches.length === 0) return null;
-  try {
-    const parsed = CadencePlanSchema.safeParse(JSON.parse(matches[matches.length - 1][1]));
-    return parsed.success ? parsed.data : null;
-  } catch {
-    return null;
+  // Last comment first (Cadence's rule); within it, longest close
+  // candidate first so legacy unescaped '-->' inside strings still parses.
+  const starts = [...description.matchAll(/<!--\s*cadence-strength:\s*/g)];
+  for (const m of starts.reverse()) {
+    const jsonStart = (m.index as number) + m[0].length;
+    const ends: number[] = [];
+    for (
+      let i = description.indexOf("-->", jsonStart);
+      i !== -1;
+      i = description.indexOf("-->", i + 1)
+    ) {
+      ends.push(i);
+    }
+    for (const end of ends.reverse()) {
+      try {
+        const parsed = CadencePlanSchema.safeParse(
+          JSON.parse(description.slice(jsonStart, end).trim()),
+        );
+        if (parsed.success) return parsed.data;
+      } catch {
+        // Not this candidate — try the next-shorter one.
+      }
+    }
   }
+  return null;
 }
