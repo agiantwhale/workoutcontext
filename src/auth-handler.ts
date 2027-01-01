@@ -361,13 +361,17 @@ function renderWelcomePage(env: Env, session: Session | null, mcpUrl: string): R
   const triggerCopy: Record<string, string> = {
     "Body composition": "on every weigh-in",
     "Strength workouts": "as soon as you save the session",
+    // Planned workouts aren't "recorded" by the source — no trigger
+    // clause; the row reads "… — treadmill workouts."
+    "Treadmill workouts": "",
   };
   const syncList = Array.from(groups.values())
     .map((g) => {
       const sourceLabel = labelByName.get(g.source)!;
       const destLabels = g.dests.map((d) => labelByName.get(d)!).join(" / ");
       const trigger = triggerCopy[g.contentLabel] ?? "as soon as the source records it";
-      return `<li><strong>${escape(sourceLabel)} → ${escape(destLabels)}</strong> — ${escape(g.contentLabel.toLowerCase())}, ${escape(trigger)}.</li>`;
+      const triggerClause = trigger ? `, ${escape(trigger)}` : "";
+      return `<li><strong>${escape(sourceLabel)} → ${escape(destLabels)}</strong> — ${escape(g.contentLabel.toLowerCase())}${triggerClause}.</li>`;
     })
     .join("\n");
 
