@@ -68,7 +68,9 @@ import {
   buildStrydAuthorizeUrl,
   exchangeStrydCode,
   fetchStrydIdentity,
+  isStrydMembershipError,
   randomUrlSafe,
+  STRYD_MEMBERSHIP_MESSAGE,
   registerStrydClient,
 } from "./stryd-client.js";
 import { decideStrengthLoad } from "./strength-load.js";
@@ -1145,7 +1147,23 @@ async function handleStrydCallback(request: Request, env: Env): Promise<Response
     redirectUri: `${url.origin}/stryd/callback`,
     codeVerifier: verifier,
   });
-  const identity = await fetchStrydIdentity(tokens.accessToken);
+  // Membership probe: whoami is the first MCP tool call, and Stryd
+  // refuses every tool call without a Membership — so this doubles as
+  // the membership check. Refuse the connect with a friendly page
+  // rather than storing tokens that can never sync.
+  let identity: Awaited<ReturnType<typeof fetchStrydIdentity>>;
+  try {
+    identity = await fetchStrydIdentity(tokens.accessToken);
+  } catch (e) {
+    if (isStrydMembershipError(e)) {
+      return htmlResponse(
+        "Stryd Membership required",
+        `<h1>Stryd Membership required</h1><p>${escape(STRYD_MEMBERSHIP_MESSAGE)}</p><p><a href="/settings">Back to settings</a></p>`,
+        403,
+      );
+    }
+    throw e;
+  }
   const result = await loginViaOAuth(request, env, "stryd", identity, tokens, {
     clientId,
   });

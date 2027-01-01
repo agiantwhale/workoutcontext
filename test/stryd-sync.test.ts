@@ -147,3 +147,18 @@ test("engine: non-treadmill skipped by default, synced with all-runs", async () 
   assert.equal((await runStrydSync(kv, "u1", false, deps)).created, 0);
   assert.equal((await runStrydSync(kv, "u1", true, deps)).created, 1);
 });
+
+import { isStrydMembershipError } from "../src/stryd-client.ts";
+
+test("membership refusal classification", () => {
+  assert.equal(
+    isStrydMembershipError(new Error("Stryd MCP whoami: Membership required")),
+    true,
+  );
+  assert.equal(
+    isStrydMembershipError(new Error("active subscription needed")),
+    true,
+  );
+  assert.equal(isStrydMembershipError(new Error("Stryd MCP x → 500: boom")), false);
+  assert.equal(isStrydMembershipError("not a member"), true);
+});

@@ -37,7 +37,9 @@ import {
 export type { StrydSyncResult } from "./stryd-sync-core.js";
 import {
   callStrydTool,
+  isStrydMembershipError,
   refreshStrydTokens,
+  STRYD_MEMBERSHIP_MESSAGE,
   STRYD_SYNC_GOAL,
 } from "./stryd-client.js";
 import { createIntervalsFetch, INTERVALS_OAUTH } from "./intervals.js";
@@ -148,7 +150,10 @@ export async function syncStrydForUser(
     log.info("stryd/sync", { ...result });
     return result;
   } catch (e) {
-    const message = e instanceof Error ? e.message : String(e);
+    const rawMessage = e instanceof Error ? e.message : String(e);
+    const message = isStrydMembershipError(e)
+      ? STRYD_MEMBERSHIP_MESSAGE
+      : rawMessage;
     const result: StrydSyncResult = {
       ok: false,
       message,

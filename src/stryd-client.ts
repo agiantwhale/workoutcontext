@@ -276,6 +276,20 @@ export async function callStrydTool(
   throw lastError ?? new StrydMcpError(`Stryd MCP ${name}: retries exhausted`);
 }
 
+export const STRYD_MEMBERSHIP_MESSAGE =
+  "Stryd sync requires a Stryd Membership. Your Stryd account doesn't have one (or it has lapsed), so Stryd refused the connection. Start a membership at stryd.com, then connect again.";
+
+// Membership is enforced at Stryd's MCP tool layer, not OAuth: a
+// non-member's tokens exchange fine, then every tool call is refused.
+// Classify that refusal so connect/sync can say so plainly instead of
+// surfacing a raw upstream error. Exact upstream wording is unverified
+// (no non-member account to probe with), so match broadly on
+// membership/subscription language and 402/403 refusals mentioning it.
+export function isStrydMembershipError(e: unknown): boolean {
+  const message = e instanceof Error ? e.message : String(e);
+  return /membership|subscription|not a member|premium/i.test(message);
+}
+
 export async function fetchStrydIdentity(
   accessToken: string,
   fetchFn: typeof fetch = fetch,
