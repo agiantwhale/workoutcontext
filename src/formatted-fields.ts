@@ -200,7 +200,10 @@ export function addActivityFormatted<T>(
   const elapsed = formatDuration(row.elapsed_time);
   if (elapsed) row.elapsed_time_text = elapsed;
   if (typeof row.type === "string" && PACE_TYPES.has(row.type)) {
-    const pace = formatPace(row.average_speed, units);
+    // Intervals' pace (m/s) matches distance / moving_time; average_speed
+    // can differ from it, so it is only the fallback.
+    const pace =
+      formatPace(row.pace, units) ?? formatPace(row.average_speed, units);
     if (pace) row.average_pace_text = pace;
   }
   return activity;
