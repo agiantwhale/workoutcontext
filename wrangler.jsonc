@@ -70,6 +70,10 @@
     "staging": {
       "name": "workoutcontext-staging",
       "keep_vars": true,
+      // Stryd sync enabled on staging only (Jan 1, 2027); prod stays
+      // gated off until promotion decision. Declared here so deploys
+      // can't wipe it (dashboard var was wiped Jan 1, 2027).
+      "vars": { "STRYD_ENABLED": "1" },
       "routes": [
         { "pattern": "staging.workoutcontext.fit/*", "zone_name": "workoutcontext.fit" }
       ],
