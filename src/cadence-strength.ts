@@ -632,3 +632,191 @@ export function extractCadencePlan(
   }
   return null;
 }
+
+// === Exercise search + name-based plan authoring ============================
+//
+// Callers authoring a Cadence plan without Hevy shouldn't need Cadence
+// exercise ids: the map already carries id/name/measure/per_side/
+// implements per exercise. These helpers expose it for search and for
+// resolving name-only plan exercises server-side (Jan 1, 2027). Map data
+// is Wavio's (CC BY-SA 4.0) — see the header.
+
+export interface CadenceExerciseInfo {
+  id: string;
+  name: string;
+  measure: CadenceMeasure;
+  per_side?: true;
+  implements?: number;
+}
+
+// One info record per distinct Cadence exercise id (the map is keyed by
+// Hevy template id; several templates can land on one Cadence exercise).
+export function cadenceExerciseCatalog(map: CadenceMap): CadenceExerciseInfo[] {
+  const byId = new Map<string, CadenceExerciseInfo>();
+  for (const entry of Object.values(map)) {
+    if (byId.has(entry.c)) continue;
+    byId.set(entry.c, {
+      id: entry.c,
+      name: entry.t,
+      measure: entry.m,
+      ...(entry.p ? { per_side: true as const } : {}),
+      ...(entry.i !== undefined && entry.i !== 1
+        ? { implements: entry.i }
+        : {}),
+    });
+  }
+  return [...byId.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function normalizeExerciseName(name: string): string {
+  return name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim()
+    .replace(/\s+/g, " ");
+}
+
+// Ranked search over the catalog: exact name, then prefix, then
+// substring (all on normalized names), alphabetical within a rank.
+// An empty query returns the catalog head (browse mode).
+export function searchCadenceExercises(
+  map: CadenceMap,
+  query: string,
+  limit = 20,
+): CadenceExerciseInfo[] {
+  const catalog = cadenceExerciseCatalog(map);
+  const q = normalizeExerciseName(query);
+  if (!q) return catalog.slice(0, limit);
+  const rank = (info: CadenceExerciseInfo): number => {
+    const n = normalizeExerciseName(info.name);
+    if (n === q) return 0;
+    if (n.startsWith(q)) return 1;
+    if (n.includes(q)) return 2;
+    // Token overlap: every query token appears in the name.
+    const tokens = q.split(" ");
+    if (tokens.every((t) => n.includes(t))) return 3;
+    return -1;
+  };
+  return catalog
+    .map((info) => ({ info, r: rank(info) }))
+    .filter((x) => x.r >= 0)
+    .sort((a, b) => a.r - b.r || a.info.name.localeCompare(b.info.name))
+    .slice(0, limit)
+    .map((x) => x.info);
+}
+
+// Loose plan input for authoring: each exercise may be name-only
+// ({name, sets} or {exercise: {name}, sets}); id/measure/per_side/
+// implements are filled from the map when omitted. Fully specified
+// exercises (id + measure) pass through untouched, so plans copied
+// from a previous event keep working even for unmapped/custom ids.
+const CadencePlanExerciseInputSchema = z.object({
+  exercise: z
+    .object({
+      id: z.string().min(1).optional(),
+      name: z.string().min(1),
+    })
+    .optional(),
+  name: z.string().min(1).optional(),
+  measure: CadenceMeasureSchema.optional(),
+  per_side: z.boolean().optional(),
+  implements: z.number().int().positive().optional(),
+  rest: z.number().int().nonnegative().optional(),
+  sets: z.array(CadenceSetSchema).min(1),
+});
+
+export const CadencePlanInputSchema = z.object({
+  cadence: z.literal("strength"),
+  v: z.literal(1),
+  exercises: z.array(CadencePlanExerciseInputSchema).min(1),
+});
+export type CadencePlanInput = z.infer<typeof CadencePlanInputSchema>;
+
+export interface CadenceNameResolutionError {
+  index: number;
+  name: string;
+  problem: "unknown" | "ambiguous";
+  candidates: CadenceExerciseInfo[];
+}
+
+// Resolve a loose plan input into a strict CadencePlan. Returns the
+// plan, or per-exercise errors with closest candidates so the caller
+// can self-correct. Explicit id/measure/per_side/implements always win
+// over map values; the map only fills gaps.
+export function resolveCadencePlanInput(
+  input: CadencePlanInput,
+  map: CadenceMap,
+): { plan: CadencePlan } | { errors: CadenceNameResolutionError[] } {
+  const catalog = cadenceExerciseCatalog(map);
+  const byId = new Map(catalog.map((info) => [info.id, info]));
+  const errors: CadenceNameResolutionError[] = [];
+  const exercises: CadencePlan["exercises"] = [];
+
+  input.exercises.forEach((ex, index) => {
+    const name = ex.exercise?.name ?? ex.name ?? "";
+    let info: CadenceExerciseInfo | undefined;
+    if (ex.exercise?.id) {
+      info = byId.get(ex.exercise.id);
+    } else {
+      const q = normalizeExerciseName(name);
+      const exact = catalog.filter(
+        (c) => normalizeExerciseName(c.name) === q,
+      );
+      if (exact.length === 1) {
+        info = exact[0];
+      } else {
+        errors.push({
+          index,
+          name,
+          problem: exact.length > 1 ? "ambiguous" : "unknown",
+          candidates:
+            exact.length > 1 ? exact : searchCadenceExercises(map, name, 5),
+        });
+        return;
+      }
+    }
+    const id = ex.exercise?.id ?? info?.id;
+    const measure = ex.measure ?? info?.measure;
+    if (!id || !measure) {
+      errors.push({
+        index,
+        name,
+        problem: "unknown",
+        candidates: searchCadenceExercises(map, name, 5),
+      });
+      return;
+    }
+    exercises.push({
+      exercise: { id, name: name || info?.name || id },
+      measure,
+      ...((ex.per_side ?? info?.per_side)
+        ? { per_side: true as const }
+        : {}),
+      ...((ex.implements ?? info?.implements) !== undefined
+        ? { implements: ex.implements ?? info?.implements }
+        : {}),
+      ...(ex.rest !== undefined ? { rest: ex.rest } : {}),
+      sets: ex.sets,
+    });
+  });
+
+  if (errors.length > 0) return { errors };
+  const parsed = CadencePlanSchema.safeParse({
+    cadence: "strength",
+    v: 1,
+    exercises,
+  });
+  if (!parsed.success) {
+    return {
+      errors: [
+        {
+          index: -1,
+          name: "",
+          problem: "unknown",
+          candidates: [],
+        },
+      ],
+    };
+  }
+  return { plan: parsed.data };
+}

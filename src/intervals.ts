@@ -111,9 +111,12 @@ import {
   verifyHevyRoutineEvent,
 } from "./hevy-routine-prescription.js";
 import {
-  CadencePlanSchema,
+  CadencePlanInputSchema,
   cadencePlanComment,
+  extractCadencePlan,
   renderCadencePlanFromRoutine,
+  resolveCadencePlanInput,
+  searchCadenceExercises,
   type CadenceMap,
   type CadencePlan,
   type CadenceRoutineInput,
@@ -387,13 +390,15 @@ export function attachWorkout(event: unknown): unknown {
   if (typeof e.description !== "string") return event;
   const workout = extractWorkoutFromDescription(e.description);
   const hevyRoutine = extractHevyRoutinePrescription(e.description);
+  const cadencePlan = extractCadencePlan(e.description);
   // Gear auto-tag target: workout meta.gear_id, or the lightweight
   // meta comment on non-structured (e.g. race) events.
   const gearId = planGearId(workout) ?? parseGearMetaComment(e.description);
-  if (!workout && !hevyRoutine && !gearId) return event;
+  if (!workout && !hevyRoutine && !cadencePlan && !gearId) return event;
   const out: Record<string, unknown> = { ...e };
   if (workout) out.workout = workout;
   if (hevyRoutine) out.hevy_routine = hevyRoutine;
+  if (cadencePlan) out.cadence_strength = cadencePlan;
   if (gearId) out.gear_id = gearId;
   return out;
 }
@@ -2289,7 +2294,7 @@ export function registerIntervalsTools(
       .union([z.record(z.string(), z.any()), z.string()])
       .optional()
       .describe(
-        "Cadence strength plan as JSON ({cadence: 'strength', v: 1, exercises: [{exercise: {id, name}, measure, per_side?, implements?, sets: [{type?, reps?, seconds?, meters?, kg?}]}]}). Written as an HTML comment (`<!-- cadence-strength: {...} -->`) in the event description when passed, so Cadence renders the planned strength workout. Prefer deriving it: with `hevy_routine_id` the server renders the plan from the routine via the canonical Hevy→Cadence map (wavio.co) whenever your Cadence sync setting is on, so pass this only when you already have the plan JSON (e.g. from `intervals_get_workout_json_schema`-style authoring or a previous event's comment).",
+        "Cadence strength plan as JSON ({cadence: 'strength', v: 1, exercises: [{name, sets: [{type?, reps?, seconds?, meters?, kg?}]}]}). Exercises may be name-only: the server resolves exercise id, measure, per_side and implements from the Cadence exercise library by exact name (find names with intervals_search_cadence_exercises); unknown or ambiguous names fail with closest candidates. Fully specified exercises ({exercise: {id, name}, measure, ...}) pass through as-is. Written as an HTML comment (`<!-- cadence-strength: {...} -->`) in the event description, so Cadence renders the planned strength workout without Hevy. With `hevy_routine_id` instead, the plan is derived from the routine whenever your Cadence sync setting is on.",
       ),
   };
 
@@ -2309,16 +2314,47 @@ export function registerIntervalsTools(
   }): Promise<{ comment: string; plan: CadencePlan } | null> {
     if (opts.cadenceStrengthRaw !== undefined) {
       const coerced = coerceWorkoutParam(opts.cadenceStrengthRaw, "cadence_strength");
-      const parsed = CadencePlanSchema.safeParse(coerced);
+      const parsed = CadencePlanInputSchema.safeParse(coerced);
       if (!parsed.success) {
         throw workoutError(
           "WORKOUT_VALIDATION",
           `cadence_strength failed validation (${parsed.error.issues.length} issue${parsed.error.issues.length === 1 ? "" : "s"}).`,
           { issues: parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`) },
-          "Pass a Cadence plan ({cadence: 'strength', v: 1, exercises: [{exercise: {id, name}, measure, sets: [...]}]}) — or drop cadence_strength and pass hevy_routine_id to derive it.",
+          "Pass a Cadence plan ({cadence: 'strength', v: 1, exercises: [{name, sets: [...]}]} — exercise id/measure are resolved from the name; find names via intervals_search_cadence_exercises. Or drop cadence_strength and pass hevy_routine_id to derive it.",
         );
       }
-      return { comment: cadencePlanComment(parsed.data), plan: parsed.data };
+      // Name-only exercises resolve against the Cadence map; fully
+      // specified ones (id + measure) pass through without a map load.
+      const needsMap = parsed.data.exercises.some(
+        (ex) => !ex.exercise?.id || !ex.measure,
+      );
+      const map = needsMap
+        ? ((await opts.loadCadenceMap?.()) ?? CADENCE_MAP_SNAPSHOT)
+        : CADENCE_MAP_SNAPSHOT;
+      const resolved = resolveCadencePlanInput(parsed.data, map);
+      if ("errors" in resolved) {
+        throw workoutError(
+          "WORKOUT_VALIDATION",
+          `cadence_strength exercise name resolution failed for ${resolved.errors.length} exercise(s).`,
+          {
+            errors: resolved.errors.map((e) => ({
+              index: e.index,
+              name: e.name,
+              problem: e.problem,
+              candidates: e.candidates.map((c) => ({
+                id: c.id,
+                name: c.name,
+                measure: c.measure,
+              })),
+            })),
+          },
+          "Use an exact exercise name from the candidates (or intervals_search_cadence_exercises), or pass exercise.id + measure explicitly.",
+        );
+      }
+      return {
+        comment: cadencePlanComment(resolved.plan),
+        plan: resolved.plan,
+      };
     }
     if (!opts.prescription) return null;
     const enabled = (await opts.getCadenceEnabled?.()) ?? false;
@@ -2327,6 +2363,35 @@ export function registerIntervalsTools(
     const plan = renderCadencePlanFromRoutine(opts.prescription, map);
     return { comment: cadencePlanComment(plan), plan };
   }
+
+  server.tool(
+    "intervals_search_cadence_exercises",
+    "Search the Cadence exercise library by name (exact, prefix, then substring matches) to plan strength workouts for Cadence without Hevy. Returns each exercise's Cadence id, name, measure, and per_side/implements when applicable. Use the exact name in intervals_create_event's cadence_strength plan (id/measure resolve server-side), or pass the id explicitly. Exercise data by Wavio (wavio.co/exercises), CC BY-SA 4.0.",
+    {
+      query: z
+        .string()
+        .describe("Exercise name or fragment, e.g. 'squat' or 'bench press'. Empty browses the catalog head."),
+      limit: z
+        .number()
+        .int()
+        .min(1)
+        .max(50)
+        .optional()
+        .describe("Max results (default 20)."),
+    },
+    async ({ query, limit }) => {
+      const map =
+        (await opts?.loadCadenceMap?.()) ?? CADENCE_MAP_SNAPSHOT;
+      const exercises = searchCadenceExercises(map, query, limit ?? 20);
+      return ok({
+        query,
+        count: exercises.length,
+        exercises,
+        attribution:
+          "Exercise data by Wavio (https://wavio.co/exercises/), CC BY-SA 4.0.",
+      });
+    },
+  );
 
   server.tool(
     "intervals_create_event",
