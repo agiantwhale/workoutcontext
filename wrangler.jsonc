@@ -4,6 +4,11 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-05-01",
   "compatibility_flags": ["nodejs_compat"],
+  // Dashboard-set plain vars (e.g. STRYD_ENABLED, provider toggles) must
+  // survive Workers Builds deploys — without keep_vars, wrangler deploy
+  // deletes vars not declared here (bit us Jan 1, 2027: STRYD_ENABLED
+  // set in dashboard, wiped by next staging deploy).
+  "keep_vars": true,
   // Minify the bundle (2.49 MB -> 1.39 MB measured Dec 8, 2026) so the DO
   // isolate keeps more of its 128 MB headroom. Inheritable: applies to
   // staging too. upload_source_maps pins the Wrangler >=4.150 default
@@ -64,6 +69,7 @@
   "env": {
     "staging": {
       "name": "workoutcontext-staging",
+      "keep_vars": true,
       "routes": [
         { "pattern": "staging.workoutcontext.fit/*", "zone_name": "workoutcontext.fit" }
       ],
