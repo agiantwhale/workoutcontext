@@ -969,20 +969,14 @@ export function renderWorkoutDescription(
   if (finalCaption !== undefined && finalCaption !== "") {
     blocks.push(finalCaption);
   }
-  // Surface/incline execution note: plain prose (numeric tokens in prose
-  // are ignored by the DSL parser — see header), kept out of step lines
-  // where a percent would parse as a target.
+  // Surface execution note: plain prose. Per-step incline renders in
+  // the step text as (inc:N) below — the ecosystem convention
+  // (PowerTread/QZ parse it from FIT step names; verified live Jan 1,
+  // 2027: Intervals preserves it in workout_doc step text, while a
+  // literal "8%" in a label is eaten as a target token).
   const surface = normalized.meta?.surface;
-  const inclines = normalized.sections.flatMap((section) =>
-    section.steps
-      .filter((step) => step.incline !== undefined)
-      .map((step) => `${section.name}: ${fmtNum(step.incline as number)}% incline`),
-  );
-  if (surface !== undefined || inclines.length > 0) {
-    const parts: string[] = [];
-    if (surface !== undefined) parts.push(`Surface: ${surface}.`);
-    if (inclines.length > 0) parts.push(inclines.join("; ") + ".");
-    blocks.push(parts.join(" "));
+  if (surface !== undefined) {
+    blocks.push(`Surface: ${surface}.`);
   }
   for (const section of normalized.sections) {
     const header =
@@ -995,6 +989,9 @@ export function renderWorkoutDescription(
       // {n}, which only makes sense after repeat expansion (comment-only).
       if (step.label !== undefined && !step.label.includes("{n}")) {
         line += `${step.label} `;
+      }
+      if (step.incline !== undefined) {
+        line += `(inc:${fmtNum(step.incline)}) `;
       }
       line += `${renderLength(step)} ${renderTarget(step.target, normalized.target_metric)}`;
       if (step.secondary_target !== undefined) {

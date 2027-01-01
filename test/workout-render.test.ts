@@ -1321,7 +1321,7 @@ test("missing target: malformed shapes fall through to schema validation", () =>
 });
 
 
-test("surface + incline: stored round-trip, prose note, DSL lines clean", () => {
+test("surface + incline: stored round-trip, (inc:N) step text", () => {
   const workout = parseWorkoutJson({
     version: 1,
     sport: "Run",
@@ -1341,11 +1341,12 @@ test("surface + incline: stored round-trip, prose note, DSL lines clean", () => 
   });
   const { description, stored } = renderWorkoutDescription(workout, "Hill session.");
   assert.match(description, /Surface: treadmill\./);
-  assert.match(description, /Hill: 8% incline/);
-  // Step lines carry no incline token (would parse as a target).
-  for (const line of description.split("\n").filter((l) => l.startsWith("- "))) {
-    assert.ok(!line.includes("incline"), line);
-  }
+  // Incline renders as (inc:N) step text (ecosystem convention,
+  // Intervals preserves it; a literal % would parse as a target).
+  assert.match(description, /- \(inc:1\) 15m Z1 Power/);
+  assert.match(description, /- \(inc:8\) 5m 100-115%/);
+  assert.match(description, /- \(inc:1\) 90s Z1 Power/);
+  assert.ok(!description.includes("% incline"));
   const extracted = extractWorkoutFromDescription(description);
   assert.equal(extracted?.meta?.surface, "treadmill");
   assert.equal(extracted?.sections[1].steps[0].incline, 8);
