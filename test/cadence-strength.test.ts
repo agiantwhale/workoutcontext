@@ -19,6 +19,10 @@ import {
   hasCadenceStrengthField,
   CadencePlanSchema,
   CadenceDoneSchema,
+  searchCadenceExercises,
+  resolveCadencePlanInput,
+  CadencePlanInputSchema,
+  withCadencePlanComment,
   renderNativeStrength,
   nativeStrengthEquals,
   NativeStrengthSchema,
@@ -396,4 +400,101 @@ test("native strength: flattens done, merges RPE, equals ignores enrichment", ()
   assert.ok(!nativeStrengthEquals(enriched, native));
   assert.ok(!nativeStrengthEquals(null, native));
   assert.ok(!nativeStrengthEquals({ exercises: [] }, native));
+});
+
+
+test("search: exact, prefix, substring ranking with attribution fields", () => {
+  const exact = searchCadenceExercises(MAP, "Squat (Barbell)");
+  assert.equal(exact[0].id, "squats");
+  assert.equal(exact[0].measure, "weight_reps");
+  const squats = searchCadenceExercises(MAP, "squat", 50);
+  assert.ok(squats.length > 5);
+  assert.ok(squats.every((e) => e.name.toLowerCase().includes("squat")));
+  const none = searchCadenceExercises(MAP, "zzz-no-such-exercise");
+  assert.deepEqual(none, []);
+});
+
+test("resolve: name-only exercises fill id/measure/per_side/implements", () => {
+  const input = CadencePlanInputSchema.parse({
+    cadence: "strength",
+    v: 1,
+    exercises: [
+      { name: "Squat (Barbell)", sets: [{ reps: 5, kg: 80 }] },
+      {
+        exercise: { name: "Bulgarian Split Squat (Dumbbell)" },
+        sets: [{ reps: 8, kg: 20 }],
+      },
+    ],
+  });
+  const resolved = resolveCadencePlanInput(input, MAP);
+  assert.ok("plan" in resolved);
+  if (!("plan" in resolved)) return;
+  assert.equal(resolved.plan.exercises[0].exercise.id, "squats");
+  assert.equal(resolved.plan.exercises[0].measure, "weight_reps");
+  const bulgarian = resolved.plan.exercises[1];
+  assert.equal(bulgarian.per_side, true);
+  assert.equal(bulgarian.implements, 2);
+  assert.ok(CadencePlanSchema.safeParse(resolved.plan).success);
+});
+
+test("resolve: fully specified custom exercise passes through", () => {
+  const input = CadencePlanInputSchema.parse({
+    cadence: "strength",
+    v: 1,
+    exercises: [
+      {
+        exercise: { id: "my-custom-move", name: "My Custom Move" },
+        measure: "reps",
+        sets: [{ reps: 10 }],
+      },
+    ],
+  });
+  const resolved = resolveCadencePlanInput(input, MAP);
+  assert.ok("plan" in resolved);
+  if (!("plan" in resolved)) return;
+  assert.equal(resolved.plan.exercises[0].exercise.id, "my-custom-move");
+});
+
+test("resolve: unknown name errors with closest candidates", () => {
+  const input = CadencePlanInputSchema.parse({
+    cadence: "strength",
+    v: 1,
+    exercises: [{ name: "Squat", sets: [{ reps: 5, kg: 80 }] }],
+  });
+  const resolved = resolveCadencePlanInput(input, MAP);
+  assert.ok("errors" in resolved);
+  if (!("errors" in resolved)) return;
+  assert.equal(resolved.errors[0].problem, "unknown");
+  assert.ok(
+    resolved.errors[0].candidates.some((c) => c.name === "Squat (Barbell)"),
+  );
+});
+
+
+test("withCadencePlanComment: replace preserves prose, null removes", () => {
+  const planA = {
+    cadence: "strength" as const,
+    v: 1 as const,
+    exercises: [
+      {
+        exercise: { id: "squats", name: "Squat (Barbell)" },
+        measure: "weight_reps" as const,
+        sets: [{ reps: 5, kg: 80 }],
+      },
+    ],
+  };
+  const planB = JSON.parse(JSON.stringify(planA));
+  planB.exercises[0].sets[0].kg = 85;
+  const desc = `GW A\n\n| Squat | 5x80 |\n\n${cadencePlanComment(planA)}`;
+  const replaced = withCadencePlanComment(desc, planB);
+  assert.ok(replaced.startsWith("GW A\n\n| Squat | 5x80 |"));
+  assert.equal(extractCadencePlan(replaced)?.exercises[0].sets[0].kg, 85);
+  assert.equal(replaced.match(/cadence-strength:/g)?.length, 1);
+  const removed = withCadencePlanComment(replaced, null);
+  assert.equal(removed, "GW A\n\n| Squat | 5x80 |");
+  assert.equal(extractCadencePlan(removed), null);
+  // No prior comment: appends; empty description: comment only.
+  assert.ok(withCadencePlanComment("notes", planA).startsWith("notes\n\n<!--"));
+  assert.ok(withCadencePlanComment(undefined, planA).startsWith("<!--"));
+  assert.equal(withCadencePlanComment(undefined, null), "");
 });

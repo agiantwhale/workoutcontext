@@ -111,9 +111,13 @@ import {
   verifyHevyRoutineEvent,
 } from "./hevy-routine-prescription.js";
 import {
-  CadencePlanSchema,
+  CadencePlanInputSchema,
   cadencePlanComment,
+  extractCadencePlan,
   renderCadencePlanFromRoutine,
+  resolveCadencePlanInput,
+  searchCadenceExercises,
+  withCadencePlanComment,
   type CadenceMap,
   type CadencePlan,
   type CadenceRoutineInput,
@@ -387,13 +391,15 @@ export function attachWorkout(event: unknown): unknown {
   if (typeof e.description !== "string") return event;
   const workout = extractWorkoutFromDescription(e.description);
   const hevyRoutine = extractHevyRoutinePrescription(e.description);
+  const cadencePlan = extractCadencePlan(e.description);
   // Gear auto-tag target: workout meta.gear_id, or the lightweight
   // meta comment on non-structured (e.g. race) events.
   const gearId = planGearId(workout) ?? parseGearMetaComment(e.description);
-  if (!workout && !hevyRoutine && !gearId) return event;
+  if (!workout && !hevyRoutine && !cadencePlan && !gearId) return event;
   const out: Record<string, unknown> = { ...e };
   if (workout) out.workout = workout;
   if (hevyRoutine) out.hevy_routine = hevyRoutine;
+  if (cadencePlan) out.cadence_strength = cadencePlan;
   if (gearId) out.gear_id = gearId;
   return out;
 }
@@ -2289,7 +2295,7 @@ export function registerIntervalsTools(
       .union([z.record(z.string(), z.any()), z.string()])
       .optional()
       .describe(
-        "Cadence strength plan as JSON ({cadence: 'strength', v: 1, exercises: [{exercise: {id, name}, measure, per_side?, implements?, sets: [{type?, reps?, seconds?, meters?, kg?}]}]}). Written as an HTML comment (`<!-- cadence-strength: {...} -->`) in the event description when passed, so Cadence renders the planned strength workout. Prefer deriving it: with `hevy_routine_id` the server renders the plan from the routine via the canonical Hevy→Cadence map (wavio.co) whenever your Cadence sync setting is on, so pass this only when you already have the plan JSON (e.g. from `intervals_get_workout_json_schema`-style authoring or a previous event's comment).",
+        "Cadence strength plan as JSON ({cadence: 'strength', v: 1, exercises: [{name, sets: [{type?, reps?, seconds?, meters?, kg?}]}]}). Exercises may be name-only: the server resolves exercise id, measure, per_side and implements from the Cadence exercise library by exact name (find names with intervals_search_cadence_exercises); unknown or ambiguous names fail with closest candidates. Fully specified exercises ({exercise: {id, name}, measure, ...}) pass through as-is. Written as an HTML comment (`<!-- cadence-strength: {...} -->`) in the event description, so Cadence renders the planned strength workout without Hevy. With `hevy_routine_id` instead, the plan is derived from the routine whenever your Cadence sync setting is on.",
       ),
   };
 
@@ -2309,16 +2315,47 @@ export function registerIntervalsTools(
   }): Promise<{ comment: string; plan: CadencePlan } | null> {
     if (opts.cadenceStrengthRaw !== undefined) {
       const coerced = coerceWorkoutParam(opts.cadenceStrengthRaw, "cadence_strength");
-      const parsed = CadencePlanSchema.safeParse(coerced);
+      const parsed = CadencePlanInputSchema.safeParse(coerced);
       if (!parsed.success) {
         throw workoutError(
           "WORKOUT_VALIDATION",
           `cadence_strength failed validation (${parsed.error.issues.length} issue${parsed.error.issues.length === 1 ? "" : "s"}).`,
           { issues: parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`) },
-          "Pass a Cadence plan ({cadence: 'strength', v: 1, exercises: [{exercise: {id, name}, measure, sets: [...]}]}) — or drop cadence_strength and pass hevy_routine_id to derive it.",
+          "Pass a Cadence plan ({cadence: 'strength', v: 1, exercises: [{name, sets: [...]}]} — exercise id/measure are resolved from the name; find names via intervals_search_cadence_exercises. Or drop cadence_strength and pass hevy_routine_id to derive it.",
         );
       }
-      return { comment: cadencePlanComment(parsed.data), plan: parsed.data };
+      // Name-only exercises resolve against the Cadence map; fully
+      // specified ones (id + measure) pass through without a map load.
+      const needsMap = parsed.data.exercises.some(
+        (ex) => !ex.exercise?.id || !ex.measure,
+      );
+      const map = needsMap
+        ? ((await opts.loadCadenceMap?.()) ?? CADENCE_MAP_SNAPSHOT)
+        : CADENCE_MAP_SNAPSHOT;
+      const resolved = resolveCadencePlanInput(parsed.data, map);
+      if ("errors" in resolved) {
+        throw workoutError(
+          "WORKOUT_VALIDATION",
+          `cadence_strength exercise name resolution failed for ${resolved.errors.length} exercise(s).`,
+          {
+            errors: resolved.errors.map((e) => ({
+              index: e.index,
+              name: e.name,
+              problem: e.problem,
+              candidates: e.candidates.map((c) => ({
+                id: c.id,
+                name: c.name,
+                measure: c.measure,
+              })),
+            })),
+          },
+          "Use an exact exercise name from the candidates (or intervals_search_cadence_exercises), or pass exercise.id + measure explicitly.",
+        );
+      }
+      return {
+        comment: cadencePlanComment(resolved.plan),
+        plan: resolved.plan,
+      };
     }
     if (!opts.prescription) return null;
     const enabled = (await opts.getCadenceEnabled?.()) ?? false;
@@ -2327,6 +2364,35 @@ export function registerIntervalsTools(
     const plan = renderCadencePlanFromRoutine(opts.prescription, map);
     return { comment: cadencePlanComment(plan), plan };
   }
+
+  server.tool(
+    "intervals_search_cadence_exercises",
+    "Search the Cadence exercise library by name (exact, prefix, then substring matches) to plan strength workouts for Cadence without Hevy. Returns each exercise's Cadence id, name, measure, and per_side/implements when applicable. Use the exact name in intervals_create_event's cadence_strength plan (id/measure resolve server-side), or pass the id explicitly. Exercise data by Wavio (wavio.co/exercises), CC BY-SA 4.0.",
+    {
+      query: z
+        .string()
+        .describe("Exercise name or fragment, e.g. 'squat' or 'bench press'. Empty browses the catalog head."),
+      limit: z
+        .number()
+        .int()
+        .min(1)
+        .max(50)
+        .optional()
+        .describe("Max results (default 20)."),
+    },
+    async ({ query, limit }) => {
+      const map =
+        (await opts?.loadCadenceMap?.()) ?? CADENCE_MAP_SNAPSHOT;
+      const exercises = searchCadenceExercises(map, query, limit ?? 20);
+      return ok({
+        query,
+        count: exercises.length,
+        exercises,
+        attribution:
+          "Exercise data by Wavio (https://wavio.co/exercises/), CC BY-SA 4.0.",
+      });
+    },
+  );
 
   server.tool(
     "intervals_create_event",
@@ -2580,7 +2646,9 @@ export function registerIntervalsTools(
             kind,
           });
         }
-        return ok(data);
+        // attachWorkout so a cadence_strength plan written above is
+        // echoed back parsed, like the Hevy/structured paths.
+        return ok(attachWorkout(data));
       }
       // --- Structured-workout path (issue #164) ---
       if (caption !== undefined && workoutRaw === undefined) {
@@ -2755,12 +2823,19 @@ export function registerIntervalsTools(
     "intervals_update_event",
     "Update an existing calendar event by id; omitted fields are left unchanged. Re-pass the full bundle on every update (`start_date_local`, `name`, `type`/`category`, `moving_time`, `icu_training_load`) or Intervals recalculates `moving_time` to a junk value (except on the structured-workout path, where Intervals derives it from the workout and any value you pass is ignored); fetch the current event first if unsure (`start_date_local` and `name` are required). " +
       "For structural changes use `workout` (full re-render), `workout_patch` (deep-merge patch), or DSL lines in `description` (re-parsed on update); sending `workout_doc.steps` on UPDATE silently drops the steps. Explicit `icu_training_load` sticks on UPDATE; on CREATE the server overwrites it with its own auto-compute. " +
-      "Re-pass `category: 'NOTE'` when updating NOTEs, or Intervals defaults them back to WORKOUT. Never follow a workout update with a description update: description and workout are mutually destructive, and a description write wipes the structured workout — put prose in caption instead.",
+      "Re-pass `category: 'NOTE'` when updating NOTEs, or Intervals defaults them back to WORKOUT. Never follow a workout update with a description update: description and workout are mutually destructive, and a description write wipes the structured workout — put prose in caption instead. " +
+      "For a Cadence strength plan, pass `cadence_strength` (same name-only shape as intervals_create_event; null removes the plan): the stored comment is replaced in place, prose preserved, optionally with `caption` as replacement prose. Mutually exclusive with workout/workout_patch/description.",
     {
       eventId: z.coerce.string().min(1).describe("Calendar event id (numeric ids are coerced to string)"),
       ...EventInputShape,
       ...WorkoutParamsShape,
       ...WorkoutPatchShape,
+      cadence_strength: z
+        .union([z.record(z.string(), z.any()), z.string(), z.null()])
+        .optional()
+        .describe(
+          "Replace the event's Cadence strength plan (same shape as intervals_create_event: name-only exercises resolve server-side), or null to remove it. Prose is preserved unless caption replaces it. WeightTraining events only; mutually exclusive with workout, workout_patch, and description.",
+        ),
       athlete_id: athleteIdField,
     },
     async ({ eventId, athlete_id, ...input }) => {
@@ -2770,6 +2845,7 @@ export function registerIntervalsTools(
         workout_patch: patchRaw,
         caption,
         gear_id: gearId,
+        cadence_strength: cadenceStrengthRaw,
         ...rest
       } = input;
       const updateGearId =
@@ -2781,6 +2857,120 @@ export function registerIntervalsTools(
             : null);
       if (updateGearId) {
         await assertGearIdExists(intervalsFetch, target, updateGearId);
+      }
+      if (cadenceStrengthRaw !== undefined) {
+        // Cadence plan replace/remove: rewrite only the comment in the
+        // description, preserving prose (caption replaces prose).
+        if (
+          workoutRaw !== undefined ||
+          patchRaw !== undefined ||
+          rest.description !== undefined ||
+          rest.workout_doc !== undefined
+        ) {
+          throw workoutError(
+            "WORKOUT_VALIDATION",
+            "cadence_strength is mutually exclusive with workout, workout_patch, description, and workout_doc.",
+            {
+              has_workout: workoutRaw !== undefined,
+              has_workout_patch: patchRaw !== undefined,
+              has_description: rest.description !== undefined,
+            },
+            "Pass cadence_strength (optionally with caption as replacement prose), or edit the description directly.",
+          );
+        }
+        const current = (await intervalsFetch(
+          `/athlete/${target}/events/${enc(eventId)}`,
+        )) as Record<string, unknown>;
+        const effectiveType =
+          rest.type ??
+          (typeof current.type === "string" ? current.type : undefined);
+        if (
+          effectiveType !== undefined &&
+          effectiveType.toLowerCase() !== "weighttraining"
+        ) {
+          throw workoutError(
+            "WORKOUT_VALIDATION",
+            `cadence_strength plans strength, but this event's type is '${effectiveType}'.`,
+            { event_id: eventId, type: effectiveType },
+            "Only WeightTraining events carry a Cadence plan.",
+          );
+        }
+        if (
+          extractWorkoutFromDescription(
+            typeof current.description === "string"
+              ? current.description
+              : undefined,
+          )
+        ) {
+          throw workoutError(
+            "WORKOUT_VALIDATION",
+            "This event has a structured workout; a cadence_strength update writes the description and would wipe it.",
+            { event_id: eventId },
+            "Use workout_patch for structured workouts; cadence_strength is for strength events.",
+          );
+        }
+        const cadence =
+          cadenceStrengthRaw === null
+            ? null
+            : await resolveCadenceComment({
+                cadenceStrengthRaw,
+                loadCadenceMap: opts?.loadCadenceMap,
+              });
+        const baseProse =
+          caption ??
+          withCadencePlanComment(
+            typeof current.description === "string"
+              ? current.description
+              : undefined,
+            null,
+          );
+        let description = withCadencePlanComment(
+          baseProse,
+          cadence?.plan ?? null,
+        );
+        if (gearId !== undefined) {
+          description = withGearMetaComment(description, gearId);
+        }
+        const data = await intervalsFetch(
+          `/athlete/${target}/events/${enc(eventId)}`,
+          {
+            method: "PUT",
+            body: JSON.stringify({ ...rest, description }),
+          },
+        );
+        const fetched = (await intervalsFetch(
+          `/athlete/${target}/events/${enc(eventId)}`,
+        )) as Record<string, unknown>;
+        const fetchedDescription =
+          typeof fetched.description === "string"
+            ? fetched.description
+            : undefined;
+        const storedPlan = extractCadencePlan(fetchedDescription);
+        const expected = cadence?.plan ?? null;
+        if (JSON.stringify(storedPlan) !== JSON.stringify(expected)) {
+          throw workoutError(
+            "WORKOUT_VERIFY_MISMATCH",
+            "Cadence plan did not round-trip on update.",
+            {
+              event_id: eventId,
+              expected: JSON.stringify(expected),
+              stored: JSON.stringify(storedPlan),
+            },
+            "Fetch the event and check its description comment.",
+          );
+        }
+        const hevyRoutine =
+          extractHevyRoutinePrescription(fetchedDescription);
+        return ok({
+          ...(attachWorkout(fetched) as Record<string, unknown>),
+          verified: { cadence_strength: true },
+          ...(hevyRoutine
+            ? {
+                warning:
+                  "This event also carries a Hevy routine prescription; its table may now disagree with the Cadence plan.",
+              }
+            : {}),
+        });
       }
       if (
         workoutRaw === undefined &&
