@@ -10,6 +10,7 @@ import {
   deleteIdentity,
   generateHevyWebhookToken,
   getCred,
+  getCredWithPropagationRetry,
   getOrCreateHevyWebhookToken,
   getUser,
   getUserSettings,
@@ -1492,7 +1493,15 @@ async function handleIntervalsActivityEvent(
       env.INTERVALS_CLIENT_ID,
       env.INTERVALS_CLIENT_SECRET,
       async () => {
-        const cred = await getCred(env.OAUTH_KV, userId, "intervals");
+        // Propagation retry: a webhook landing seconds after signup can
+        // resolve the user before the cred key is visible at this edge
+        // (Jan 1, 2027 bulk-import burst). Poll past the KV
+        // negative-cache window instead of failing the fan-out.
+        const cred = await getCredWithPropagationRetry(
+          env.OAUTH_KV,
+          userId,
+          "intervals",
+        );
         return cred?.tokens ?? null;
       },
       async (tokens) => {
@@ -2637,6 +2646,11 @@ async function loginViaProvider(
   let userId: string;
   let displayName: string;
   let linked = false;
+  // Identity is written LAST, after settings + cred (below): webhooks
+  // resolve the user through the identity key, so it acts as the gate.
+  // Writing it first let a fresh signup's webhooks see the user and
+  // automations before the cred key propagated (Jan 1, 2027).
+  let pendingIdentity = false;
 
   if (existingUserId) {
     if (currentSession && currentSession.userId !== existingUserId) {
@@ -2654,14 +2668,14 @@ async function loginViaProvider(
     // User is signed in via another provider. Link this new identity to them.
     userId = currentSession.userId;
     displayName = currentSession.displayName;
-    await setIdentity(env.OAUTH_KV, provider, identity.providerUserId, userId);
+    pendingIdentity = true;
     linked = true;
   } else {
     // Brand-new signup.
     const user = await createUser(env.OAUTH_KV, identity.displayName);
     userId = user.userId;
     displayName = user.displayName;
-    await setIdentity(env.OAUTH_KV, provider, identity.providerUserId, userId);
+    pendingIdentity = true;
     await setUserSettings(env.OAUTH_KV, userId, { syncs: { ...DEFAULT_SYNCS } });
   }
 
@@ -2670,6 +2684,9 @@ async function loginViaProvider(
     providerUserId: identity.providerUserId,
     displayName: identity.displayName,
   });
+  if (pendingIdentity) {
+    await setIdentity(env.OAUTH_KV, provider, identity.providerUserId, userId);
+  }
 
   // Hevy-only: auto-register the webhook subscription with Hevy so the user
   // doesn't have to paste the URL + token into Hevy's settings page manually.
@@ -2734,6 +2751,11 @@ async function loginViaOAuth(
   let userId: string;
   let displayName: string;
   let linked = false;
+  // Identity is written LAST, after settings + cred (below): webhooks
+  // resolve the user through the identity key, so it acts as the gate.
+  // Writing it first let a fresh signup's webhooks see the user and
+  // automations before the cred key propagated (Jan 1, 2027).
+  let pendingIdentity = false;
 
   if (existingUserId) {
     if (currentSession && currentSession.userId !== existingUserId) {
@@ -2747,13 +2769,13 @@ async function loginViaOAuth(
   } else if (currentSession) {
     userId = currentSession.userId;
     displayName = currentSession.displayName;
-    await setIdentity(env.OAUTH_KV, provider, identity.providerUserId, userId);
+    pendingIdentity = true;
     linked = true;
   } else {
     const user = await createUser(env.OAUTH_KV, identity.displayName);
     userId = user.userId;
     displayName = user.displayName;
-    await setIdentity(env.OAUTH_KV, provider, identity.providerUserId, userId);
+    pendingIdentity = true;
     await setUserSettings(env.OAUTH_KV, userId, { syncs: { ...DEFAULT_SYNCS } });
   }
 
@@ -2767,6 +2789,9 @@ async function loginViaOAuth(
       expiresAt: tokens.expiresAt,
     },
   });
+  if (pendingIdentity) {
+    await setIdentity(env.OAUTH_KV, provider, identity.providerUserId, userId);
+  }
 
   if (provider === "withings") {
     await autoEnableWithingsHevySync(env.OAUTH_KV, userId, "hevy");

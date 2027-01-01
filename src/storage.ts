@@ -167,6 +167,33 @@ export async function getCred<P extends ProviderName>(
   return JSON.parse(raw) as CredTypes[P];
 }
 
+// Webhook-path credential read that tolerates KV propagation lag after a
+// fresh connect. Signup writes identity/settings/cred as separate keys;
+// a webhook arriving seconds later can resolve the user and see
+// automations on while the cred key is still invisible at that edge
+// (and negative-cached for up to ~60s) — Jan 1, 2027: 21 fan-out
+// failures over ~51s for a user who signed up mid-bulk-import. Poll
+// with backoff past the negative-cache window before giving up; a
+// present cred returns on the first read, so steady state is untouched.
+export const CRED_PROPAGATION_DELAYS_MS = [5_000, 10_000, 20_000, 30_000];
+
+export async function getCredWithPropagationRetry<P extends ProviderName>(
+  kv: KVNamespace,
+  userId: string,
+  provider: P,
+  delaysMs: readonly number[] = CRED_PROPAGATION_DELAYS_MS,
+  sleep: (ms: number) => Promise<void> = (ms) =>
+    new Promise((r) => setTimeout(r, ms)),
+): Promise<CredTypes[P] | null> {
+  let cred = await getCred(kv, userId, provider);
+  for (const delayMs of delaysMs) {
+    if (cred) return cred;
+    await sleep(delayMs);
+    cred = await getCred(kv, userId, provider);
+  }
+  return cred;
+}
+
 export async function setCred<P extends ProviderName>(
   kv: KVNamespace,
   userId: string,
