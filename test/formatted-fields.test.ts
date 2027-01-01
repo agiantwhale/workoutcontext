@@ -7,6 +7,7 @@ import {
   formatDistance,
   formatDuration,
   formatPace,
+  formatSpeed,
   formatSwimPace,
   formatWeightKg,
   unitsFromAthleteProfile,
@@ -48,6 +49,7 @@ test("activity companions are additive and pace is run-only", () => {
     moving_time: 5433,
     elapsed_time: 6123,
     average_speed: 2.891,
+    pace: 2.9008,
   };
   const ride = { type: "Ride", distance: 40000, average_speed: 8 };
   const out = addActivitiesFormatted([run, ride]) as Array<
@@ -57,9 +59,30 @@ test("activity companions are additive and pace is run-only", () => {
   assert.equal(out[0].distance_text, "9.79 mi (15.76 km)");
   assert.equal(out[0].moving_time_text, "1:30:33");
   assert.equal(out[0].elapsed_time_text, "1:42:03");
-  assert.equal(out[0].average_pace_text, "9:17 /mi (5:46 /km)");
+  assert.equal(out[0].average_pace_text, "9:15 /mi (5:45 /km)");
+  assert.equal(out[0].average_speed_text, "6.47 mph (10.41 km/h)");
   assert.equal(out[1].distance_text, "24.85 mi (40.00 km)");
   assert.equal(out[1].average_pace_text, undefined);
+  assert.equal(out[1].average_speed_text, undefined);
+});
+
+test("average pace uses pace, else average_speed", () => {
+  // 10 km in 50:00 is 3.3333 m/s (5:00 /km), whatever average_speed says.
+  const run = {
+    type: "Run",
+    distance: 10000,
+    moving_time: 3000,
+    average_speed: 3.4,
+    pace: 3.3333333,
+  };
+  const text = (row: Record<string, unknown>) =>
+    (addActivitiesFormatted(row) as Record<string, unknown>).average_pace_text;
+  assert.equal(text({ ...run }), "8:03 /mi (5:00 /km)");
+  const fallback = "7:53 /mi (4:54 /km)";
+  assert.equal(text({ ...run, pace: undefined }), fallback);
+  assert.equal(text({ ...run, pace: null }), fallback);
+  assert.equal(text({ ...run, pace: 0 }), fallback);
+  assert.equal(text({ ...run, pace: 0, average_speed: 0 }), undefined);
 });
 
 test("wellness companions skip missing values", () => {
@@ -127,6 +150,9 @@ test("companions render single-unit in the athlete's chosen units", () => {
   assert.equal(formatDistance(15760.17, METRIC), "15.76 km");
   assert.equal(formatPace(2.891, IMPERIAL), "9:17 /mi");
   assert.equal(formatPace(2.891, METRIC), "5:46 /km");
+  assert.equal(formatSpeed(2.891, IMPERIAL), "6.47 mph");
+  assert.equal(formatSpeed(2.891, METRIC), "10.41 km/h");
+  assert.equal(formatSpeed(0), null);
   assert.equal(formatWeightKg(61.2, IMPERIAL), "134.9 lb");
   assert.equal(formatWeightKg(61.2, METRIC), "61.2 kg");
   assert.equal(formatSwimPace(0.8333333, IMPERIAL), "2:00 /100m");
@@ -151,12 +177,14 @@ test("activity/wellness/athlete companions honor units end to end", () => {
     distance: 15760.17,
     moving_time: 5433,
     average_speed: 2.891,
+    pace: 2.9008,
   };
   const out = addActivitiesFormatted([run], METRIC) as Array<
     Record<string, unknown>
   >;
   assert.equal(out[0].distance_text, "15.76 km");
-  assert.equal(out[0].average_pace_text, "5:46 /km");
+  assert.equal(out[0].average_pace_text, "5:45 /km");
+  assert.equal(out[0].average_speed_text, "10.41 km/h");
   assert.equal(out[0].moving_time_text, "1:30:33");
   const rows = addWellnessFormatted(
     [{ id: "2026-12-01", weight: 61.2, sleepSecs: 27120 }],
