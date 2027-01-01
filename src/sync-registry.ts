@@ -53,6 +53,9 @@ export interface SyncDescriptor {
   // and users who do have them on get a per-session migration notice
   // (src/user-notices.ts). Turning off is always allowed.
   deprecated?: boolean;
+  // Off for new signups even though not deprecated (opt-in syncs that
+  // write to a third-party calendar: intervals→stryd).
+  defaultOff?: boolean;
 }
 
 export const SYNCS: readonly SyncDescriptor[] = [
@@ -122,6 +125,19 @@ export const SYNCS: readonly SyncDescriptor[] = [
       "For best results, turn off auto-lap on your watch, and in Intervals.icu Settings check \"Use Laps for Intervals\" and \"Keep All Laps\" for each sport you label (Run, Ride) — that turns off interval auto-detection so laps match the workout steps.",
     ],
   },
+  {
+    source: "intervals",
+    dest: "stryd",
+    contentLabel: "Treadmill workouts",
+    defaultOff: true,
+    description:
+      "Sync planned treadmill workouts from Intervals.icu to your Stryd calendar for execution in the Stryd app with incline-adjusted power. Only workouts with meta.surface 'treadmill' sync by default (per-step incline carries over; steps without incline default to 1%). Edits, moves, and deletions of synced workouts follow; workouts you created in Stryd yourself are never touched. Requires a Stryd Membership. Default off.",
+    notes: [
+      "Set meta.surface to 'treadmill' and per-step incline percent in the structured workout JSON; only those workouts sync unless all-runs scope is chosen in Settings.",
+      "Power zone/pct targets sync as % of critical power; HR-target workouts cannot sync and are reported in Settings.",
+      "Requires an active Stryd Membership — Stryd's server refuses workout writes without one.",
+    ],
+  },
 ] as const;
 
 // "<source>.<dest>" — the key shape used inside UserSettings.syncs.
@@ -134,7 +150,10 @@ export function syncKey(source: ProviderName, dest: ProviderName): string {
 // deprecated ones, which new users must not start on. Derived from the
 // registry so new entries light up automatically.
 export const DEFAULT_SYNCS: Record<string, boolean> = Object.fromEntries(
-  SYNCS.map((s) => [syncKey(s.source, s.dest), s.deprecated !== true]),
+  SYNCS.map((s) => [
+    syncKey(s.source, s.dest),
+    s.deprecated !== true && s.defaultOff !== true,
+  ]),
 );
 
 // A missing key, a missing dict, or an explicit false all resolve to false.
@@ -253,6 +272,7 @@ const PROVIDER_LABELS: Record<ProviderName, string> = {
   strava: "Strava",
   oura: "Oura",
   withings: "Withings",
+  stryd: "Stryd",
 };
 
 export interface FeatureFlagDescriptor {

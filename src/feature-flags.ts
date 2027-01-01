@@ -71,7 +71,7 @@ export function registerFeatureFlagsTool(
     async (rawArgs) => {
       const args = rawArgs as FeatureFlagUpdates;
       const userId = props.userId;
-      const providers: ProviderName[] = ["intervals", "hevy", "withings", "strava", "oura"];
+      const providers: ProviderName[] = ["intervals", "hevy", "withings", "strava", "oura", "stryd"];
       const creds = await Promise.all(
         providers.map(async (name) => {
           if (!deps.isProviderEnabled(env, name)) return null;

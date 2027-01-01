@@ -21,6 +21,7 @@ test("every settings flag is exposed with a description", () => {
     "withingsToHevy",
     "hevyToIntervals",
     "autoLabelIntervals",
+    "intervalsToStryd",
     "cadenceStrengthSync",
     "strengthLoadFromRpe",
     "autoTagGear",

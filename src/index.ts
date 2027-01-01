@@ -71,6 +71,7 @@ export interface Env {
   STRAVA_ENABLED: string;
   OURA_ENABLED: string;
   WITHINGS_ENABLED: string;
+  STRYD_ENABLED: string;
   // Dev-only escape hatch. When truthy ("1" / "true"), the intervals + hevy
   // validators accept sentinel keys (DEV_INTERVALS_<id>, DEV_HEVY_<id>) without
   // contacting the upstream API, so you can stage multi-account scenarios
@@ -85,6 +86,7 @@ export interface Env {
   STRAVA_REGISTRATION_PAUSED: string;
   OURA_REGISTRATION_PAUSED: string;
   WITHINGS_REGISTRATION_PAUSED: string;
+  STRYD_REGISTRATION_PAUSED: string;
   DEV_ALLOW_FAKE_KEYS: string;
   // GitHub Issues integration for the `debug_trace` MCP tool. Both optional —
   // when either is unset, the tool returns a clear "not configured" message
@@ -388,6 +390,16 @@ export class WorkoutContextMCP extends McpAgent<Env, unknown, Props> {
       this.withingsRefreshLock,
       (getAccessToken) => registerWithingsTools(this.server, getAccessToken),
     );
+
+    // Stryd: sync destination only (no MCP tools of its own). When
+    // enabled and not connected, offer the connect shim; when connected,
+    // the intervals→stryd sync toggle lives in Settings/feature flags.
+    if (isProviderEnabled(this.env, "stryd")) {
+      const strydCred = await getCred(this.env.OAUTH_KV, userId, "stryd");
+      if (!strydCred) {
+        this.registerConnectShim({ name: "stryd", label: "Stryd", register: () => {} });
+      }
+    }
 
     // Tool-list build-drift detection. Compare the current build to whatever
     // served this user's last DO start. A mismatch means the worker was

@@ -33,6 +33,7 @@ const PROVIDER_LABELS: Record<ProviderName, string> = {
   strava: "Strava",
   oura: "Oura",
   withings: "Withings",
+  stryd: "Stryd",
 };
 
 const KNOWN_PROVIDERS: ProviderName[] = [
@@ -41,6 +42,7 @@ const KNOWN_PROVIDERS: ProviderName[] = [
   "strava",
   "oura",
   "withings",
+  "stryd",
 ];
 
 type TokenCheck = "valid" | "invalid" | "fresh" | "stale" | "unchecked";

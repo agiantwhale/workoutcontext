@@ -10,7 +10,7 @@
 // account. providerUserId is the *stable* identifier returned by that
 // provider's identity endpoint (intervals: numeric user id; hevy: account UUID).
 
-export type ProviderName = "intervals" | "hevy" | "strava" | "oura" | "withings";
+export type ProviderName = "intervals" | "hevy" | "strava" | "oura" | "withings" | "stryd";
 
 // === Cred shapes ============================================================
 
@@ -78,12 +78,28 @@ export interface WithingsCred {
   };
 }
 
+// Stryd: OAuth tokens via dynamic client registration (public client,
+// PKCE) against auth.stryd.com; clientId is the registered client for
+// this deployment origin, needed again at refresh time.
+export interface StrydCred {
+  apiKey: string;
+  providerUserId: string;
+  displayName: string;
+  clientId: string;
+  tokens: {
+    accessToken: string;
+    refreshToken: string;
+    expiresAt: number; // ms epoch
+  };
+}
+
 interface CredTypes {
   intervals: IntervalsCred;
   hevy: HevyCred;
   strava: StravaCred;
   oura: OuraCred;
   withings: WithingsCred;
+  stryd: StrydCred;
 }
 
 // === User record ============================================================
@@ -277,6 +293,23 @@ export interface UserSettings {
   // never emit this field again. Left in the type so existing KV blobs
   // parse without errors during the migration window.
   withingsSyncEnabled?: boolean;
+
+  // Stryd sync scope: false/absent = treadmill-surface workouts only
+  // (the default; execution in the Stryd app), true = all planned run
+  // workouts. The on/off gate itself is syncs["intervals.stryd"].
+  strydSyncAllRuns?: boolean;
+
+  // Last Stryd sync outcome for settings/setup_status surfacing —
+  // errors are never silent. Written by the sync engine.
+  strydSyncStatus?: {
+    at: number;
+    ok: boolean;
+    message: string;
+    created?: number;
+    updated?: number;
+    deleted?: number;
+    skipped?: number;
+  };
 }
 
 function settingsKey(userId: string): string {
