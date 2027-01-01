@@ -94,8 +94,8 @@ export interface StrydSourceStep {
     watts?: number | [number, number];
     pace?: string | [string, string];
     ramp?: {
-      from: { pct?: number; watts?: number };
-      to: { pct?: number; watts?: number };
+      from: { pct?: number | [number, number]; pct_of?: "lthr" | "max"; watts?: number | [number, number] };
+      to: { pct?: number | [number, number]; pct_of?: "lthr" | "max"; watts?: number | [number, number] };
     };
   };
   type?: "work" | "recovery";
@@ -444,10 +444,15 @@ export function mapWorkoutToStryd(args: {
           },
         };
       } else if (t.ramp !== undefined) {
-        const endPct = (e: { pct?: number; watts?: number }) =>
-          e.pct ??
+        const mid = (v: number | [number, number] | undefined) =>
+          Array.isArray(v) ? (v[0] + v[1]) / 2 : v;
+        const endPct = (e: {
+          pct?: number | [number, number];
+          watts?: number | [number, number];
+        }) =>
+          mid(e.pct) ??
           (e.watts !== undefined && opts.criticalPowerW
-            ? (e.watts / opts.criticalPowerW) * 100
+            ? (mid(e.watts)! / opts.criticalPowerW) * 100
             : undefined);
         const from = endPct(t.ramp.from);
         const to = endPct(t.ramp.to);

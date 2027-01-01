@@ -62,6 +62,7 @@ import { syncWithingsMeasurementsToIntervals } from "./withings-sync.js";
 import { syncWithingsMeasurementsToHevy } from "./withings-hevy-sync.js";
 import { fetchWithingsReadingsByDate, type ReadingsByDate, type SyncResult } from "./withings-readings.js";
 import { syncHevyWorkoutToIntervals } from "./hevy-intervals-sync.js";
+import { syncStrydForUser } from "./stryd-sync.js";
 import { hasCadenceStrengthField } from "./cadence-strength.js";
 import {
   buildStrydAuthorizeUrl,
@@ -1575,6 +1576,16 @@ async function handleIntervalsWebhook(
     });
     if (isActivityLabelTrigger(event.type)) {
       ctx.waitUntil(handleIntervalsActivityEvent(env, event, userId));
+    }
+    if (event.type === "CALENDAR_UPDATED" && userId) {
+      // Planned-workout changes drive the intervals→stryd sync
+      // (no-ops unless the toggle is on and Stryd is connected).
+      ctx.waitUntil(
+        syncStrydForUser(env, userId).then(
+          () => undefined,
+          () => undefined,
+        ),
+      );
     }
   }
   if (events.length === 0) {

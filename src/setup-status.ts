@@ -135,9 +135,13 @@ export function registerSetupStatusTool(
       // User-fixable problems (e.g. auto-label blocked on a missing
       // ACTIVITY:WRITE grant) — relay these to the user verbatim-ish;
       // they name the fix.
-      const notices = pendingNotices(
-        await getUserSettings(env.OAUTH_KV, userId),
-      );
+      const userSettings = await getUserSettings(env.OAUTH_KV, userId);
+      const notices = pendingNotices(userSettings);
+      if (userSettings.strydSyncStatus && !userSettings.strydSyncStatus.ok) {
+        notices.push(
+          `Stryd sync last failed (${new Date(userSettings.strydSyncStatus.at).toISOString()}): ${userSettings.strydSyncStatus.message}`,
+        );
+      }
 
       return ok({
         mcp_authenticated: true,
@@ -146,6 +150,9 @@ export function registerSetupStatusTool(
         needs_connection,
         unavailable_on_this_deployment,
         ...(notices.length > 0 ? { notices } : {}),
+        ...(userSettings.strydSyncStatus
+          ? { stryd_sync: userSettings.strydSyncStatus }
+          : {}),
       });
     },
   );

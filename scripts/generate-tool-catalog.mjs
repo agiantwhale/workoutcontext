@@ -14,7 +14,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const EXCLUDED_PREFIXES = ["strava_"];
+// strava/stryd are staging-only providers; public copy must not claim them.
+const EXCLUDED_PREFIXES = ["strava_", "stryd_"];
 
 // server.tool( "name", "description", ... ) — description is a plain
 // double-quoted string literal in every registration we catalog.

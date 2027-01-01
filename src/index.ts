@@ -23,6 +23,8 @@ import { registerSetupStatusTool } from "./setup-status.js";
 import { appendNotices, pendingNotices } from "./user-notices.js";
 import { registerFeatureFlagsTool } from "./feature-flags.js";
 import { GIT_COMMIT_SHORT } from "./generated/commit.js";
+import { syncStrydForAllUsers, syncStrydForUser } from "./stryd-sync.js";
+import { ok } from "./util.js";
 
 export type Props = {
   userId: string;
@@ -398,6 +400,23 @@ export class WorkoutContextMCP extends McpAgent<Env, unknown, Props> {
       const strydCred = await getCred(this.env.OAUTH_KV, userId, "stryd");
       if (!strydCred) {
         this.registerConnectShim({ name: "stryd", label: "Stryd", register: () => {} });
+      } else {
+        this.server.tool(
+          "stryd_sync_now",
+          "Sync planned treadmill workouts from Intervals.icu to the user's Stryd calendar now (next 14 days; treadmill-surface workouts only unless all-runs scope is on in Settings). Creates, updates, reschedules, and deletes only workouts this sync created. Requires the intervals→stryd sync toggle on in Settings or workoutcontext_feature_flags (intervalsToStryd).",
+          {},
+          async () => {
+            const result = await syncStrydForUser(this.env, userId);
+            if (!result) {
+              return ok({
+                synced: false,
+                message:
+                  "Stryd sync is off or a provider is disconnected. Enable intervalsToStryd via workoutcontext_feature_flags with Intervals.icu and Stryd connected.",
+              });
+            }
+            return ok({ synced: true, ...result });
+          },
+        );
       }
     }
 
@@ -553,6 +572,12 @@ const oauthProvider = new OAuthProvider({
 });
 
 export default {
+  // Hourly backstop for the intervals→stryd sync (primary trigger is
+  // the Intervals CALENDAR_UPDATED webhook). No-ops for users without
+  // the toggle on.
+  async scheduled(_event: ScheduledEvent, env: Env, ctx: ExecutionContext) {
+    ctx.waitUntil(syncStrydForAllUsers(env));
+  },
   fetch(request: Request, env: Env, ctx: ExecutionContext) {
     // Clamp absolute KV expirations at the binding boundary. The OAuth
     // library stores grants with an absolute `expiration` equal to the

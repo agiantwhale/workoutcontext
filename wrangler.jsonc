@@ -45,6 +45,9 @@
   "observability": {
     "enabled": true
   },
+  "triggers": {
+    "crons": ["17 * * * *"]
+  },
   // Staging environment: deployed to staging.workoutcontext.fit with its own
   // KV namespace and Durable Object so it can't see or mutate prod data.
   //
@@ -82,6 +85,9 @@
       ],
       "observability": {
         "enabled": true
+      },
+      "triggers": {
+        "crons": ["17 * * * *"]
       }
     }
   }

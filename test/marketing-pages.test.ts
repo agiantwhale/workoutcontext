@@ -34,13 +34,14 @@ test("tools page lists every catalogued tool", () => {
   }
 });
 
-test("tool catalog is fresh: every catalogued tool exists in src, no strava", () => {
+test("tool catalog is fresh: every catalogued tool exists in src, no strava/stryd", () => {
   const src = readdirSync(new URL("../src", import.meta.url))
     .filter((f) => f.endsWith(".ts"))
     .map((f) => readFileSync(new URL(`../src/${f}`, import.meta.url), "utf8"))
     .join("\n");
   for (const tool of TOOL_CATALOG) {
     assert.ok(!tool.name.startsWith("strava_"), tool.name);
+    assert.ok(!tool.name.startsWith("stryd_"), tool.name);
     // Oura list/get names are templated from a base name in src.
     const base = tool.name.replace(/^oura_(list|get)_/, "");
     assert.ok(
@@ -49,13 +50,13 @@ test("tool catalog is fresh: every catalogued tool exists in src, no strava", ()
     );
   }
   // And the reverse: plain registrations in src must be catalogued
-  // (except strava, excluded by design).
+  // (except strava/stryd, staging-only, excluded by design).
   const registered = new Set(
     [...src.matchAll(/\.tool\(\s*"([a-z_]+)",\s*"/g)].map((m) => m[1]),
   );
   const catalogued = new Set(TOOL_CATALOG.map((t) => t.name));
   for (const name of registered) {
-    if (name.startsWith("strava_")) continue;
+    if (name.startsWith("strava_") || name.startsWith("stryd_")) continue;
     assert.ok(
       catalogued.has(name),
       `${name} registered but not catalogued — run scripts/generate-tool-catalog.mjs`,
