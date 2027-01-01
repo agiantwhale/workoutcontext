@@ -2645,7 +2645,9 @@ export function registerIntervalsTools(
             kind,
           });
         }
-        return ok(data);
+        // attachWorkout so a cadence_strength plan written above is
+        // echoed back parsed, like the Hevy/structured paths.
+        return ok(attachWorkout(data));
       }
       // --- Structured-workout path (issue #164) ---
       if (caption !== undefined && workoutRaw === undefined) {
