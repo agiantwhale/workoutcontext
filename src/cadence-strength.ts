@@ -820,3 +820,54 @@ export function resolveCadencePlanInput(
   }
   return { plan: parsed.data };
 }
+
+// Replace (or, with plan=null, remove) the cadence-strength comment in
+// an event description, preserving all other prose and comments.
+// Every cadence-strength comment is stripped — Cadence reads the last
+// one, so leaving a stale earlier comment would be a trap if the new
+// one were later removed. Legacy unescaped comments whose JSON
+// contains '-->' are stripped by the same longest-parseable-span rule
+// extractCadencePlan uses.
+export function withCadencePlanComment(
+  description: string | null | undefined,
+  plan: CadencePlan | null,
+): string {
+  let text = description ?? "";
+  for (;;) {
+    const m = /<!--\s*cadence-strength:\s*/.exec(text);
+    if (!m) break;
+    const jsonStart = m.index + m[0].length;
+    const ends: number[] = [];
+    for (
+      let i = text.indexOf("-->", jsonStart);
+      i !== -1;
+      i = text.indexOf("-->", i + 1)
+    ) {
+      ends.push(i);
+    }
+    if (ends.length === 0) {
+      // Unterminated comment: drop from its start to end of text.
+      text = text.slice(0, m.index);
+      break;
+    }
+    let spanEnd = ends[0] + 3;
+    for (const end of [...ends].reverse()) {
+      try {
+        const parsed = CadencePlanSchema.safeParse(
+          JSON.parse(text.slice(jsonStart, end).trim()),
+        );
+        if (parsed.success) {
+          spanEnd = end + 3;
+          break;
+        }
+      } catch {
+        // Not this candidate — try the next-shorter one.
+      }
+    }
+    text = text.slice(0, m.index) + text.slice(spanEnd);
+  }
+  const base = text.replace(/\n{3,}/g, "\n\n").trim();
+  if (!plan) return base;
+  const comment = cadencePlanComment(plan);
+  return base ? `${base}\n\n${comment}` : comment;
+}

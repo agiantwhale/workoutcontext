@@ -22,6 +22,7 @@ import {
   searchCadenceExercises,
   resolveCadencePlanInput,
   CadencePlanInputSchema,
+  withCadencePlanComment,
   renderNativeStrength,
   nativeStrengthEquals,
   NativeStrengthSchema,
@@ -467,4 +468,33 @@ test("resolve: unknown name errors with closest candidates", () => {
   assert.ok(
     resolved.errors[0].candidates.some((c) => c.name === "Squat (Barbell)"),
   );
+});
+
+
+test("withCadencePlanComment: replace preserves prose, null removes", () => {
+  const planA = {
+    cadence: "strength" as const,
+    v: 1 as const,
+    exercises: [
+      {
+        exercise: { id: "squats", name: "Squat (Barbell)" },
+        measure: "weight_reps" as const,
+        sets: [{ reps: 5, kg: 80 }],
+      },
+    ],
+  };
+  const planB = JSON.parse(JSON.stringify(planA));
+  planB.exercises[0].sets[0].kg = 85;
+  const desc = `GW A\n\n| Squat | 5x80 |\n\n${cadencePlanComment(planA)}`;
+  const replaced = withCadencePlanComment(desc, planB);
+  assert.ok(replaced.startsWith("GW A\n\n| Squat | 5x80 |"));
+  assert.equal(extractCadencePlan(replaced)?.exercises[0].sets[0].kg, 85);
+  assert.equal(replaced.match(/cadence-strength:/g)?.length, 1);
+  const removed = withCadencePlanComment(replaced, null);
+  assert.equal(removed, "GW A\n\n| Squat | 5x80 |");
+  assert.equal(extractCadencePlan(removed), null);
+  // No prior comment: appends; empty description: comment only.
+  assert.ok(withCadencePlanComment("notes", planA).startsWith("notes\n\n<!--"));
+  assert.ok(withCadencePlanComment(undefined, planA).startsWith("<!--"));
+  assert.equal(withCadencePlanComment(undefined, null), "");
 });
