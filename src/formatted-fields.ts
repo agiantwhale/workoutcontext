@@ -159,6 +159,20 @@ export function formatPace(
   return `${mi} (${km})`;
 }
 
+/** Speed m/s -> "6.47 mph", "10.41 km/h", or dual. Null when not moving. */
+export function formatSpeed(
+  speedMs: unknown,
+  units?: AthleteUnits | null,
+): string | null {
+  const v = num(speedMs);
+  if (v === null || v <= 0) return null;
+  const mph = `${((v * 3600) / M_PER_MILE).toFixed(2)} mph`;
+  const kmh = `${(v * 3.6).toFixed(2)} km/h`;
+  if (units?.pace === "mi") return mph;
+  if (units?.pace === "km") return kmh;
+  return `${mph} (${kmh})`;
+}
+
 /** Swim speed m/s -> pace "2:00 /100m" or "1:50 /100y". */
 export function formatSwimPace(
   speedMs: unknown,
@@ -201,10 +215,14 @@ export function addActivityFormatted<T>(
   if (elapsed) row.elapsed_time_text = elapsed;
   if (typeof row.type === "string" && PACE_TYPES.has(row.type)) {
     // Intervals' pace (m/s) matches distance / moving_time; average_speed
-    // can differ from it, so it is only the fallback.
+    // is a sample mean that includes stopped time, so it can differ. Both
+    // get companions: average_pace_text from pace (average_speed only as
+    // fallback), average_speed_text from average_speed as a speed.
     const pace =
       formatPace(row.pace, units) ?? formatPace(row.average_speed, units);
     if (pace) row.average_pace_text = pace;
+    const speed = formatSpeed(row.average_speed, units);
+    if (speed) row.average_speed_text = speed;
   }
   return activity;
 }
