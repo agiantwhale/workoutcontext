@@ -57,9 +57,22 @@ test("activity companions are additive and pace is run-only", () => {
   assert.equal(out[0].distance_text, "9.79 mi (15.76 km)");
   assert.equal(out[0].moving_time_text, "1:30:33");
   assert.equal(out[0].elapsed_time_text, "1:42:03");
-  assert.equal(out[0].average_pace_text, "9:17 /mi (5:46 /km)");
+  assert.equal(out[0].average_pace_text, "9:15 /mi (5:45 /km)");
   assert.equal(out[1].distance_text, "24.85 mi (40.00 km)");
   assert.equal(out[1].average_pace_text, undefined);
+});
+
+test("average pace uses distance over moving time, else average_speed", () => {
+  // 10 km in 50:00 is 5:00 /km, whatever average_speed says.
+  const run = { type: "Run", distance: 10000, moving_time: 3000, average_speed: 3.4 };
+  const pace = (row: Record<string, unknown>) =>
+    (addActivitiesFormatted(row) as Record<string, unknown>).average_pace_text;
+  assert.equal(pace({ ...run }), "8:03 /mi (5:00 /km)");
+  const fallback = "7:53 /mi (4:54 /km)";
+  assert.equal(pace({ ...run, distance: undefined }), fallback);
+  assert.equal(pace({ ...run, moving_time: null }), fallback);
+  assert.equal(pace({ ...run, moving_time: 0 }), fallback);
+  assert.equal(pace({ ...run, distance: 0, average_speed: 0 }), undefined);
 });
 
 test("wellness companions skip missing values", () => {
@@ -156,7 +169,7 @@ test("activity/wellness/athlete companions honor units end to end", () => {
     Record<string, unknown>
   >;
   assert.equal(out[0].distance_text, "15.76 km");
-  assert.equal(out[0].average_pace_text, "5:46 /km");
+  assert.equal(out[0].average_pace_text, "5:45 /km");
   assert.equal(out[0].moving_time_text, "1:30:33");
   const rows = addWellnessFormatted(
     [{ id: "2026-12-01", weight: 61.2, sleepSecs: 27120 }],
