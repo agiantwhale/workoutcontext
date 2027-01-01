@@ -184,22 +184,6 @@ export function formatWeightKg(
   return `${kgText} (${lbText})`;
 }
 
-/**
- * Average speed (m/s) for pace text: distance over moving time, so the
- * pace agrees with the distance and duration shown beside it. The
- * upstream average_speed can differ from that (likely a mean of the
- * device's speed samples), so it is only the fallback when either value
- * is missing or zero.
- */
-function averageSpeed(row: Row): number | null {
-  const distance = num(row.distance);
-  const moving = num(row.moving_time);
-  if (distance !== null && distance > 0 && moving !== null && moving > 0) {
-    return distance / moving;
-  }
-  return num(row.average_speed);
-}
-
 const PACE_TYPES = new Set(["Run", "VirtualRun", "TrailRun", "Walk", "Hike"]);
 
 /** Add *_text companions to one activity record (in place, returned). */
@@ -216,7 +200,10 @@ export function addActivityFormatted<T>(
   const elapsed = formatDuration(row.elapsed_time);
   if (elapsed) row.elapsed_time_text = elapsed;
   if (typeof row.type === "string" && PACE_TYPES.has(row.type)) {
-    const pace = formatPace(averageSpeed(row), units);
+    // Intervals' pace (m/s) matches distance / moving_time; average_speed
+    // can differ from it, so it is only the fallback.
+    const pace =
+      formatPace(row.pace, units) ?? formatPace(row.average_speed, units);
     if (pace) row.average_pace_text = pace;
   }
   return activity;
