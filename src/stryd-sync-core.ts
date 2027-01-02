@@ -83,6 +83,16 @@ function mappingKey(userId: string): string {
   return `stryd-sync:${userId}`;
 }
 
+// Cleared on Stryd disconnect and account delete: a mapping left behind
+// would point at workout IDs in the old Stryd account if the user
+// reconnects a different one (Jae, Jan 2, 2027).
+export async function deleteStrydMapping(
+  kv: KVNamespace,
+  userId: string,
+): Promise<void> {
+  await kv.delete(mappingKey(userId));
+}
+
 export async function getStrydMapping(
   kv: KVNamespace,
   userId: string,

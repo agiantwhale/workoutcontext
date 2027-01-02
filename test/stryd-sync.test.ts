@@ -2,6 +2,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  deleteStrydMapping,
+  getStrydMapping,
   planStrydSync,
   runStrydSync,
   type DesiredWorkout,
@@ -69,6 +71,7 @@ function fakeKv() {
     store,
     get: async (k: string) => store.get(k) ?? null,
     put: async (k: string, v: string) => void store.set(k, v),
+    delete: async (k: string) => void store.delete(k),
   } as unknown as KVNamespace & { store: Map<string, string> };
 }
 
@@ -189,4 +192,12 @@ test("membership refusal classification", () => {
   );
   assert.equal(isStrydMembershipError(new Error("Stryd MCP x → 500: boom")), false);
   assert.equal(isStrydMembershipError("not a member"), true);
+});
+
+test("deleteStrydMapping clears the stored mapping", async () => {
+  const kv = fakeKv();
+  kv.store.set("stryd-sync:u1", JSON.stringify({ "1": { strydWorkoutId: "s1", hash: "a", date: "2027-01-05" } }));
+  await deleteStrydMapping(kv, "u1");
+  assert.deepEqual(await getStrydMapping(kv, "u1"), {});
+  assert.equal(kv.store.has("stryd-sync:u1"), false);
 });

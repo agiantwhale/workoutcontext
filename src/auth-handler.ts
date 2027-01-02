@@ -63,6 +63,7 @@ import { syncWithingsMeasurementsToHevy } from "./withings-hevy-sync.js";
 import { fetchWithingsReadingsByDate, type ReadingsByDate, type SyncResult } from "./withings-readings.js";
 import { syncHevyWorkoutToIntervals } from "./hevy-intervals-sync.js";
 import { syncStrydForUser } from "./stryd-sync.js";
+import { deleteStrydMapping } from "./stryd-sync-core.js";
 import { hasCadenceStrengthField } from "./cadence-strength.js";
 import {
   buildStrydAuthorizeUrl,
@@ -2121,6 +2122,12 @@ async function handleSettingsDisconnect(
     }
   }
 
+  // Stryd only: clear the sync mapping too — reconnecting a different
+  // Stryd account must not inherit workout IDs from the old one.
+  if (provider === "stryd") {
+    await deleteStrydMapping(env.OAUTH_KV, session.userId);
+  }
+
   // Note: we leave the identity index entry in place so re-adding the same
   // provider account later links back to this user. Only the cred is removed.
   await deleteCred(env.OAUTH_KV, session.userId, provider);
@@ -2473,7 +2480,9 @@ async function handleAccountDeleteExecute(request: Request, env: Env): Promise<R
     identCursor = result.list_complete ? undefined : result.cursor;
   } while (identCursor);
 
-  // 4. Delete user record + session, clear cookie.
+  // 4. Delete user record + session, clear cookie. The Stryd sync
+  // mapping goes too — it must not orphan in KV.
+  await deleteStrydMapping(env.OAUTH_KV, session.userId);
   await env.OAUTH_KV.delete(`user:${session.userId}`);
   await destroySession(env.OAUTH_KV, request);
   return redirectWithCookie("/", clearCookieHeader());
@@ -2717,6 +2726,7 @@ async function handleAdminDeleteExecute(
     identCursor = result.list_complete ? undefined : result.cursor;
   } while (identCursor);
 
+  await deleteStrydMapping(env.OAUTH_KV, userId);
   await env.OAUTH_KV.delete(`user:${userId}`);
   return Response.redirect(new URL("/admin", request.url).toString(), 302);
 }
