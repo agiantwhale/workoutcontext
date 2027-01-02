@@ -9,6 +9,8 @@
   // deletes vars not declared here (bit us Jan 1, 2027: STRYD_ENABLED
   // set in dashboard, wiped by next staging deploy).
   "keep_vars": true,
+  // Stryd sync (Beta) enabled in prod Jan 1, 2027 at promotion.
+  "vars": { "STRYD_ENABLED": "1" },
   // Minify the bundle (2.49 MB -> 1.39 MB measured Dec 8, 2026) so the DO
   // isolate keeps more of its 128 MB headroom. Inheritable: applies to
   // staging too. upload_source_maps pins the Wrangler >=4.150 default
@@ -70,9 +72,9 @@
     "staging": {
       "name": "workoutcontext-staging",
       "keep_vars": true,
-      // Stryd sync enabled on staging only (Jan 1, 2027); prod stays
-      // gated off until promotion decision. Declared here so deploys
-      // can't wipe it (dashboard var was wiped Jan 1, 2027).
+      // Stryd sync enabled (staging Jan 1, 2027; prod at promotion
+      // the same evening). Declared here so deploys can't wipe it
+      // (dashboard var was wiped Jan 1, 2027).
       "vars": { "STRYD_ENABLED": "1" },
       "routes": [
         { "pattern": "staging.workoutcontext.fit/*", "zone_name": "workoutcontext.fit" }
