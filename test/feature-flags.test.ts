@@ -24,6 +24,7 @@ test("every settings flag is exposed with a description", () => {
     "intervalsToStryd",
     "cadenceStrengthSync",
     "strengthLoadFromRpe",
+    "strydSyncAllRuns",
     "autoTagGear",
   ]);
   for (const flag of FEATURE_FLAGS) {

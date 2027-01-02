@@ -323,6 +323,17 @@ const BOOLEAN_FLAGS: FeatureFlagDescriptor[] = [
     },
   },
   {
+    key: "strydSyncAllRuns",
+    label: "All runs (not just indoor runs)",
+    description:
+      "Scope of the Indoor runs \u2192 Stryd sync. Off (default): only planned run workouts marked Indoor in Intervals.icu sync to Stryd. On: every planned run workout syncs, indoor or outdoor. Only matters while intervalsToStryd is on.",
+    requires: ["intervals", "stryd"],
+    read: (s) => s.strydSyncAllRuns === true,
+    write: (s, enabled) => {
+      s.strydSyncAllRuns = enabled;
+    },
+  },
+  {
     key: "autoTagGear",
     label: "Auto-tag activity gear",
     description:
