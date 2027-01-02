@@ -23,6 +23,8 @@ import { registerSetupStatusTool } from "./setup-status.js";
 import { appendNotices, pendingNotices } from "./user-notices.js";
 import { registerFeatureFlagsTool } from "./feature-flags.js";
 import { GIT_COMMIT_SHORT } from "./generated/commit.js";
+import { syncStrydForAllUsers, syncStrydForUser } from "./stryd-sync.js";
+import { ok } from "./util.js";
 
 export type Props = {
   userId: string;
@@ -71,6 +73,7 @@ export interface Env {
   STRAVA_ENABLED: string;
   OURA_ENABLED: string;
   WITHINGS_ENABLED: string;
+  STRYD_ENABLED: string;
   // Dev-only escape hatch. When truthy ("1" / "true"), the intervals + hevy
   // validators accept sentinel keys (DEV_INTERVALS_<id>, DEV_HEVY_<id>) without
   // contacting the upstream API, so you can stage multi-account scenarios
@@ -85,6 +88,7 @@ export interface Env {
   STRAVA_REGISTRATION_PAUSED: string;
   OURA_REGISTRATION_PAUSED: string;
   WITHINGS_REGISTRATION_PAUSED: string;
+  STRYD_REGISTRATION_PAUSED: string;
   DEV_ALLOW_FAKE_KEYS: string;
   // GitHub Issues integration for the `debug_trace` MCP tool. Both optional —
   // when either is unset, the tool returns a clear "not configured" message
@@ -389,6 +393,33 @@ export class WorkoutContextMCP extends McpAgent<Env, unknown, Props> {
       (getAccessToken) => registerWithingsTools(this.server, getAccessToken),
     );
 
+    // Stryd: sync destination only (no MCP tools of its own). When
+    // enabled and not connected, offer the connect shim; when connected,
+    // the intervals→stryd sync toggle lives in Settings/feature flags.
+    if (isProviderEnabled(this.env, "stryd")) {
+      const strydCred = await getCred(this.env.OAUTH_KV, userId, "stryd");
+      if (!strydCred) {
+        this.registerConnectShim({ name: "stryd", label: "Stryd", register: () => {} });
+      } else {
+        this.server.tool(
+          "stryd_sync_now",
+          "Sync planned indoor workouts from Intervals.icu to the user's Stryd calendar now (next 14 days; Indoor-marked workouts only unless all-runs scope is on in Settings). Creates, updates, reschedules, and deletes only workouts this sync created. Only structured-JSON run workouts sync; steps need power zone/pct or explicit pace targets — HR, no-target, absolute-watt, and pace-zone/pct steps skip the whole workout (reported in the sync status, never silent), and pace secondaries are dropped. Requires the intervals→stryd sync toggle on in Settings or workoutcontext_feature_flags (intervalsToStryd).",
+          {},
+          async () => {
+            const result = await syncStrydForUser(this.env, userId);
+            if (!result) {
+              return ok({
+                synced: false,
+                message:
+                  "Stryd sync is off or a provider is disconnected. Enable intervalsToStryd via workoutcontext_feature_flags with Intervals.icu and Stryd connected.",
+              });
+            }
+            return ok({ synced: true, ...result });
+          },
+        );
+      }
+    }
+
     // Tool-list build-drift detection. Compare the current build to whatever
     // served this user's last DO start. A mismatch means the worker was
     // redeployed since this user last had a fresh handshake — the cached
@@ -541,6 +572,12 @@ const oauthProvider = new OAuthProvider({
 });
 
 export default {
+  // Hourly backstop for the intervals→stryd sync (primary trigger is
+  // the Intervals CALENDAR_UPDATED webhook). No-ops for users without
+  // the toggle on.
+  async scheduled(_event: ScheduledEvent, env: Env, ctx: ExecutionContext) {
+    ctx.waitUntil(syncStrydForAllUsers(env));
+  },
   fetch(request: Request, env: Env, ctx: ExecutionContext) {
     // Clamp absolute KV expirations at the binding boundary. The OAuth
     // library stores grants with an absolute `expiration` equal to the

@@ -1319,3 +1319,43 @@ test("missing target: malformed shapes fall through to schema validation", () =>
     /failed validation/,
   );
 });
+
+
+test("surface + incline: stored round-trip, (inc:N) step text", () => {
+  const workout = parseWorkoutJson({
+    version: 1,
+    sport: "Run",
+    target_metric: "power",
+    meta: { surface: "treadmill" },
+    sections: [
+      { name: "Warmup", steps: [{ duration: { minutes: 15 }, target: { zone: 1 }, incline: 1 }] },
+      {
+        name: "Hill",
+        repeat: 4,
+        steps: [
+          { duration: { minutes: 5 }, target: { pct: [100, 115] }, incline: 8 },
+          { duration: { seconds: 90 }, target: { zone: 1 }, incline: 1 },
+        ],
+      },
+    ],
+  });
+  const { description, stored } = renderWorkoutDescription(workout, "Hill session.");
+  assert.match(description, /Surface: treadmill\./);
+  // Incline renders as (inc:N) step text (ecosystem convention,
+  // Intervals preserves it; a literal % would parse as a target).
+  assert.match(description, /- \(inc:1\) 15m Z1 Power/);
+  assert.match(description, /- \(inc:8\) 5m 100-115%/);
+  assert.match(description, /- \(inc:1\) 90s Z1 Power/);
+  assert.ok(!description.includes("% incline"));
+  const extracted = extractWorkoutFromDescription(description);
+  assert.equal(extracted?.meta?.surface, "treadmill");
+  assert.equal(extracted?.sections[1].steps[0].incline, 8);
+  assert.deepEqual(extracted, stored);
+  // Invalid surface / incline rejected.
+  assert.throws(() =>
+    parseWorkoutJson({ ...workout, meta: { surface: "moon" } }),
+  );
+  const bad = JSON.parse(JSON.stringify(workout));
+  bad.sections[0].steps[0].incline = 99;
+  assert.throws(() => parseWorkoutJson(bad));
+});

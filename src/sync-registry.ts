@@ -53,6 +53,9 @@ export interface SyncDescriptor {
   // and users who do have them on get a per-session migration notice
   // (src/user-notices.ts). Turning off is always allowed.
   deprecated?: boolean;
+  // Off for new signups even though not deprecated (opt-in syncs that
+  // write to a third-party calendar: intervals→stryd).
+  defaultOff?: boolean;
 }
 
 export const SYNCS: readonly SyncDescriptor[] = [
@@ -122,6 +125,18 @@ export const SYNCS: readonly SyncDescriptor[] = [
       "For best results, turn off auto-lap on your watch, and in Intervals.icu Settings check \"Use Laps for Intervals\" and \"Keep All Laps\" for each sport you label (Run, Ride) — that turns off interval auto-detection so laps match the workout steps.",
     ],
   },
+  {
+    source: "intervals",
+    dest: "stryd",
+    contentLabel: "Indoor runs",
+    defaultOff: true,
+    description:
+      "Sync planned indoor workouts from Intervals.icu to your Stryd calendar for execution in the Stryd app with incline-adjusted power. Only workouts marked Indoor sync by default (per-step incline carries over; steps without incline default to 1%). Edits, moves, and deletions of synced workouts follow; workouts you created in Stryd yourself are never touched. Only structured-JSON run workouts sync; steps need power zone/pct or explicit pace targets — HR, no-target, absolute-watt, and pace-zone/pct steps skip the whole workout (reported in the sync status, never silent), and pace secondaries are dropped. Experimental \u2014 completed runs do not sync back to Intervals.icu yet. Requires a Stryd Membership. Default off.",
+    notes: [
+      "Mark the workout Indoor in Intervals.icu and set per-step incline percent in the structured workout JSON; only indoor workouts sync unless all-runs scope is chosen in Settings.",
+      "Power zone/pct targets sync as % of critical power; HR-target workouts cannot sync and are reported in Settings.",
+    ],
+  },
 ] as const;
 
 // "<source>.<dest>" — the key shape used inside UserSettings.syncs.
@@ -134,7 +149,10 @@ export function syncKey(source: ProviderName, dest: ProviderName): string {
 // deprecated ones, which new users must not start on. Derived from the
 // registry so new entries light up automatically.
 export const DEFAULT_SYNCS: Record<string, boolean> = Object.fromEntries(
-  SYNCS.map((s) => [syncKey(s.source, s.dest), s.deprecated !== true]),
+  SYNCS.map((s) => [
+    syncKey(s.source, s.dest),
+    s.deprecated !== true && s.defaultOff !== true,
+  ]),
 );
 
 // A missing key, a missing dict, or an explicit false all resolve to false.
@@ -253,6 +271,7 @@ const PROVIDER_LABELS: Record<ProviderName, string> = {
   strava: "Strava",
   oura: "Oura",
   withings: "Withings",
+  stryd: "Stryd",
 };
 
 export interface FeatureFlagDescriptor {
@@ -300,6 +319,17 @@ const BOOLEAN_FLAGS: FeatureFlagDescriptor[] = [
     read: (s) => s.strengthLoadFromRpe === true,
     write: (s, enabled) => {
       s.strengthLoadFromRpe = enabled;
+    },
+  },
+  {
+    key: "strydSyncAllRuns",
+    label: "All runs (not just indoor runs)",
+    description:
+      "Scope of the Indoor runs \u2192 Stryd sync. Off (default): only planned run workouts marked Indoor in Intervals.icu sync to Stryd. On: every planned run workout syncs, indoor or outdoor. Only matters while intervalsToStryd is on.",
+    requires: ["intervals", "stryd"],
+    read: (s) => s.strydSyncAllRuns === true,
+    write: (s, enabled) => {
+      s.strydSyncAllRuns = enabled;
     },
   },
   {

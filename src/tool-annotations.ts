@@ -75,6 +75,7 @@ const PROVIDER_LABELS: Record<string, string> = {
   withings: "Withings",
   oura: "Oura",
   strava: "Strava",
+  stryd: "Stryd",
   workoutcontext: "WorkoutContext",
 };
 

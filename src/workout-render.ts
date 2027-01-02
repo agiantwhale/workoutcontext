@@ -139,6 +139,21 @@ export function toIntervalsError(
 // ---------------------------------------------------------------------------
 
 export const TARGET_METRICS = ["power", "hr", "pace"] as const;
+
+// Execution surface (Jan 1, 2027, Stryd treadmill sync). Values match the
+// Stryd workout surface enum so the mapping is identity; stored in
+// meta.surface, rendered as a prose note (never a DSL step token).
+export const WORKOUT_SURFACES = [
+  "treadmill",
+  "track",
+  "road",
+  "trail",
+  "grass",
+  "sand",
+  "snow",
+  "gravel",
+] as const;
+export type WorkoutSurface = (typeof WORKOUT_SURFACES)[number];
 export type WorkoutTargetMetric = (typeof TARGET_METRICS)[number];
 
 const METRIC_SUFFIX: Record<WorkoutTargetMetric, string> = {
@@ -393,6 +408,16 @@ const workoutStepSchema = z
     type: z.enum(["work", "recovery"]).optional(),
     label: z.string().min(1).optional().describe("Single line, no newlines; {n} only inside a repeat block; must not contain a DSL-parseable token — any number, %, zone (Z1–Z7), or unit. E.g. write 'Near FTP', not '90% FTP'."),
     cadence: cadenceSchema.optional(),
+    // Treadmill incline percent for this step (e.g. 1, 8). Execution
+    // metadata for Stryd sync; stored in the JSON comment and noted in
+    // prose, never rendered into the DSL step line (a bare percent token
+    // there would parse as a target).
+    incline: z
+      .number()
+      .min(-10)
+      .max(40)
+      .optional()
+      .describe("Treadmill incline percent for this step (e.g. 1 or 8). Execution metadata synced to Stryd; pair with meta.surface 'treadmill'."), 
   })
   .strict()
   .superRefine((v, ctx) => {
@@ -435,6 +460,10 @@ export const workoutJsonSchema = z
           .string()
           .regex(/^\d+$/, "gear_id must be a numeric Intervals gear id (see intervals_list_gear)")
           .optional(),
+        surface: z
+          .enum(WORKOUT_SURFACES)
+          .optional()
+          .describe("Execution surface, e.g. 'treadmill'. Indoor runs sync to Stryd for incline-adjusted execution when that sync is on; per-step incline goes on each step."),
       })
       .passthrough()
       .optional(),
@@ -940,6 +969,15 @@ export function renderWorkoutDescription(
   if (finalCaption !== undefined && finalCaption !== "") {
     blocks.push(finalCaption);
   }
+  // Surface execution note: plain prose. Per-step incline renders in
+  // the step text as (inc:N) below — the ecosystem convention
+  // (PowerTread/QZ parse it from FIT step names; verified live Jan 1,
+  // 2027: Intervals preserves it in workout_doc step text, while a
+  // literal "8%" in a label is eaten as a target token).
+  const surface = normalized.meta?.surface;
+  if (surface !== undefined) {
+    blocks.push(`Surface: ${surface}.`);
+  }
   for (const section of normalized.sections) {
     const header =
       section.repeat !== undefined && section.repeat > 1
@@ -951,6 +989,9 @@ export function renderWorkoutDescription(
       // {n}, which only makes sense after repeat expansion (comment-only).
       if (step.label !== undefined && !step.label.includes("{n}")) {
         line += `${step.label} `;
+      }
+      if (step.incline !== undefined) {
+        line += `(inc:${fmtNum(step.incline)}) `;
       }
       line += `${renderLength(step)} ${renderTarget(step.target, normalized.target_metric)}`;
       if (step.secondary_target !== undefined) {

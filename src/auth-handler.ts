@@ -62,7 +62,17 @@ import { syncWithingsMeasurementsToIntervals } from "./withings-sync.js";
 import { syncWithingsMeasurementsToHevy } from "./withings-hevy-sync.js";
 import { fetchWithingsReadingsByDate, type ReadingsByDate, type SyncResult } from "./withings-readings.js";
 import { syncHevyWorkoutToIntervals } from "./hevy-intervals-sync.js";
+import { syncStrydForUser } from "./stryd-sync.js";
 import { hasCadenceStrengthField } from "./cadence-strength.js";
+import {
+  buildStrydAuthorizeUrl,
+  exchangeStrydCode,
+  fetchStrydIdentity,
+  isStrydMembershipError,
+  randomUrlSafe,
+  STRYD_MEMBERSHIP_MESSAGE,
+  registerStrydClient,
+} from "./stryd-client.js";
 import { decideStrengthLoad } from "./strength-load.js";
 import { subscribeHevyWebhook, unsubscribeHevyWebhook } from "./hevy-webhook.js";
 import {
@@ -165,6 +175,9 @@ export const AuthHandler = {
     if (url.pathname === "/login/withings" && request.method === "GET") {
       return handleOAuthRedirect(request, env, "withings", "login");
     }
+    if (url.pathname === "/login/stryd" && request.method === "GET") {
+      return handleStrydRedirect(request, env);
+    }
 
     // --- OAuth provider callbacks ---
     if (url.pathname === "/intervals/callback" && request.method === "GET") {
@@ -178,6 +191,9 @@ export const AuthHandler = {
     }
     if (url.pathname === "/withings/callback" && request.method === "GET") {
       return handleOAuthCallback(request, env, "withings");
+    }
+    if (url.pathname === "/stryd/callback" && request.method === "GET") {
+      return handleStrydCallback(request, env);
     }
     // Withings Notify webhook (subscribed during OAuth callback). Handles both
     // the HEAD preflight Withings issues before activating a subscription and
@@ -214,7 +230,7 @@ export const AuthHandler = {
     if (url.pathname === "/settings" && request.method === "GET") {
       return handleSettingsGet(request, env);
     }
-    const disconnectMatch = /^\/settings\/(intervals|hevy|strava|oura|withings)\/disconnect$/.exec(url.pathname);
+    const disconnectMatch = /^\/settings\/(intervals|hevy|strava|oura|withings|stryd)\/disconnect$/.exec(url.pathname);
     if (disconnectMatch && request.method === "POST") {
       return handleSettingsDisconnect(request, env, disconnectMatch[1] as ProviderName);
     }
@@ -235,6 +251,9 @@ export const AuthHandler = {
     }
     if (url.pathname === "/settings/gear-tag-toggle" && request.method === "POST") {
       return handleSettingsGearTagToggle(request, env);
+    }
+    if (url.pathname === "/settings/stryd-scope-toggle" && request.method === "POST") {
+      return handleSettingsStrydScopeToggle(request, env);
     }
     if (url.pathname === "/settings/hevy/rotate-webhook-token" && request.method === "POST") {
       return handleHevyRotateWebhookToken(request, env);
@@ -342,13 +361,22 @@ function renderWelcomePage(env: Env, session: Session | null, mcpUrl: string): R
   const triggerCopy: Record<string, string> = {
     "Body composition": "on every weigh-in",
     "Strength workouts": "as soon as you save the session",
+    // Planned workouts aren't "recorded" by the source — no trigger
+    // clause; the row reads "… — indoor runs (or all runs), experimental …"
+    "Indoor runs": "",
+  };
+  // Homepage-only label overrides (Settings keeps the registry label).
+  const homepageLabel: Record<string, string> = {
+    "Indoor runs": "indoor runs (or all runs), experimental \u2014 completed runs don't sync back to Intervals.icu yet",
   };
   const syncList = Array.from(groups.values())
     .map((g) => {
       const sourceLabel = labelByName.get(g.source)!;
       const destLabels = g.dests.map((d) => labelByName.get(d)!).join(" / ");
       const trigger = triggerCopy[g.contentLabel] ?? "as soon as the source records it";
-      return `<li><strong>${escape(sourceLabel)} → ${escape(destLabels)}</strong> — ${escape(g.contentLabel.toLowerCase())}, ${escape(trigger)}.</li>`;
+      const triggerClause = trigger ? `, ${escape(trigger)}` : "";
+      const label = homepageLabel[g.contentLabel] ?? g.contentLabel.toLowerCase();
+      return `<li><strong>${escape(sourceLabel)} → ${escape(destLabels)}</strong> — ${escape(label)}${triggerClause}.</li>`;
     })
     .join("\n");
 
@@ -1037,6 +1065,147 @@ async function handleOAuthCallback(
   ]);
 }
 
+
+// === Stryd OAuth (dynamic registration + PKCE, connect-only) ===============
+//
+// Stryd is not a sign-in provider: /login/stryd requires an existing
+// session and links Stryd to that account. The OAuth client is
+// registered dynamically per deployment origin (public client, PKCE)
+// and the client_id cached in KV; the PKCE verifier rides in the
+// state cookie alongside the nonce.
+
+async function strydClientId(env: Env, origin: string): Promise<string> {
+  const key = `stryd-client:${origin}`;
+  const cached = await env.OAUTH_KV.get(key);
+  if (cached) return cached;
+  const clientId = await registerStrydClient(`${origin}/stryd/callback`);
+  await env.OAUTH_KV.put(key, clientId);
+  return clientId;
+}
+
+async function handleStrydRedirect(request: Request, env: Env): Promise<Response> {
+  if (!isProviderEnabled(env, "stryd")) {
+    return new Response("stryd is not enabled on this environment.", { status: 404 });
+  }
+  const session = await readSession(env.OAUTH_KV, request);
+  if (!session) return Response.redirect(new URL("/login", request.url).toString(), 302);
+  if (isRegistrationPaused(env, "stryd")) {
+    return renderSettingsPage(env, session, "stryd", "New Stryd connections are temporarily paused. Try again later.");
+  }
+  const url = new URL(request.url);
+  const clientId = await strydClientId(env, url.origin);
+  const nonce = randomNonce();
+  const verifier = randomUrlSafe(48);
+  const state = encodeOAuthState({ flow: "settings-link", nonce });
+  const authUrl = await buildStrydAuthorizeUrl({
+    clientId,
+    redirectUri: `${url.origin}/stryd/callback`,
+    state,
+    codeVerifier: verifier,
+  });
+  const headers = new Headers();
+  headers.set("Location", authUrl);
+  headers.append("Set-Cookie", oauthStateCookieHeader("stryd" as OAuthProviderName, nonce));
+  headers.append(
+    "Set-Cookie",
+    [
+      `wc_stryd_verifier=${verifier}`,
+      "HttpOnly",
+      "Secure",
+      "SameSite=Lax",
+      "Path=/",
+      "Max-Age=600",
+    ].join("; "),
+  );
+  return new Response(null, { status: 302, headers });
+}
+
+async function handleStrydCallback(request: Request, env: Env): Promise<Response> {
+  const url = new URL(request.url);
+  const code = url.searchParams.get("code");
+  const stateRaw = url.searchParams.get("state");
+  const error = url.searchParams.get("error");
+  if (error) {
+    return htmlResponse(
+      "Stryd authorization failed",
+      `<h1>Stryd authorization failed</h1><p>The provider returned: <code>${escape(error)}</code></p><p><a href="/settings">Back to settings</a></p>`,
+      400,
+    );
+  }
+  if (!code || !stateRaw) return new Response("Missing code or state", { status: 400 });
+  let parsedState: OAuthFlowState;
+  try {
+    parsedState = decodeOAuthState(stateRaw);
+  } catch {
+    return new Response("Invalid state", { status: 400 });
+  }
+  const cookieNonce = readOAuthStateCookie(request, "stryd" as OAuthProviderName);
+  const cookieHeader = request.headers.get("cookie") ?? "";
+  const verifier = /(?:^|;\s*)wc_stryd_verifier=([^;]+)/.exec(cookieHeader)?.[1];
+  if (!cookieNonce || cookieNonce !== parsedState.nonce || !verifier) {
+    return htmlResponse(
+      "OAuth flow refused",
+      `<h1>OAuth flow refused</h1><p>This Stryd connect flow didn't match this browser, or it expired. Try again from <a href="/settings">/settings</a>.</p>`,
+      400,
+    );
+  }
+  const clientId = await strydClientId(env, url.origin);
+  const tokens = await exchangeStrydCode({
+    clientId,
+    code,
+    redirectUri: `${url.origin}/stryd/callback`,
+    codeVerifier: verifier,
+  });
+  // Membership probe: whoami is the first MCP tool call, and Stryd
+  // refuses every tool call without a Membership — so this doubles as
+  // the membership check. Refuse the connect with a friendly page
+  // rather than storing tokens that can never sync.
+  let identity: Awaited<ReturnType<typeof fetchStrydIdentity>>;
+  try {
+    identity = await fetchStrydIdentity(tokens.accessToken);
+  } catch (e) {
+    if (isStrydMembershipError(e)) {
+      return htmlResponse(
+        "Stryd Membership required",
+        `<h1>Stryd Membership required</h1><p>${escape(STRYD_MEMBERSHIP_MESSAGE)}</p><p><a href="/settings">Back to settings</a></p>`,
+        403,
+      );
+    }
+    throw e;
+  }
+  const result = await loginViaOAuth(request, env, "stryd", identity, tokens, {
+    clientId,
+  });
+  if (!result.ok) {
+    return htmlResponse(
+      "Stryd connect refused",
+      `<h1>Connect refused</h1><p>${escape(result.error)}</p><p><a href="/settings">Back to settings</a></p>`,
+      403,
+    );
+  }
+  return redirectWithCookies("/settings", [
+    oauthStateClearCookieHeader("stryd" as OAuthProviderName),
+    "wc_stryd_verifier=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0",
+  ]);
+}
+
+async function handleSettingsStrydScopeToggle(
+  request: Request,
+  env: Env,
+): Promise<Response> {
+  const session = await readSession(env.OAUTH_KV, request);
+  if (!session) return Response.redirect(new URL("/login", request.url).toString(), 302);
+  if (!isFormPost(request)) return new Response("Expected form POST", { status: 415 });
+  const form = await request.formData();
+  const allRuns = form.get("enabled") === "1";
+  const current = await getUserSettings(env.OAUTH_KV, session.userId);
+  await setUserSettings(env.OAUTH_KV, session.userId, {
+    ...current,
+    strydSyncAllRuns: allRuns,
+  });
+  return Response.redirect(new URL("/settings", request.url).toString(), 302);
+}
+
 // === Withings Notify webhook ================================================
 //
 // Receives Withings's event pings. The body is application/x-www-form-urlencoded
@@ -1434,6 +1603,16 @@ async function handleIntervalsWebhook(
     });
     if (isActivityLabelTrigger(event.type)) {
       ctx.waitUntil(handleIntervalsActivityEvent(env, event, userId));
+    }
+    if (event.type === "CALENDAR_UPDATED" && userId) {
+      // Planned-workout changes drive the intervals→stryd sync
+      // (no-ops unless the toggle is on and Stryd is connected).
+      ctx.waitUntil(
+        syncStrydForUser(env, userId).then(
+          () => undefined,
+          () => undefined,
+        ),
+      );
     }
   }
   if (events.length === 0) {
@@ -2737,9 +2916,10 @@ function refuseNonPrimarySignup(
 async function loginViaOAuth(
   request: Request,
   env: Env,
-  provider: OAuthProviderName,
+  provider: ProviderName,
   identity: { providerUserId: string; displayName: string },
   tokens: { accessToken: string; refreshToken: string; expiresAt: number },
+  extraCred?: Record<string, unknown>,
 ): Promise<LoginResult> {
   if (!isProviderEnabled(env, provider)) {
     return { ok: false, error: `${PROVIDER_UIS.find((p) => p.name === provider)!.label} is not enabled on this environment.` };
@@ -2783,6 +2963,7 @@ async function loginViaOAuth(
     apiKey: "",
     providerUserId: identity.providerUserId,
     displayName: identity.displayName,
+    ...(extraCred ?? {}),
     tokens: {
       accessToken: tokens.accessToken,
       refreshToken: tokens.refreshToken,
@@ -2966,6 +3147,15 @@ export const PROVIDER_UIS: ProviderUI[] = [
     isPrimarySignin: false,
   },
   {
+    name: "stryd",
+    label: "Stryd",
+    description: "Experimental: sync planned indoor runs (or all runs) to your Stryd calendar for incline-adjusted execution in the Stryd app. Completed runs do not sync back to Intervals.icu yet.",
+    helpUrl: "https://www.stryd.com",
+    helpText: "Requires a Stryd Membership.",
+    authType: "oauth",
+    isPrimarySignin: false,
+  },
+  {
     name: "hevy",
     label: "Hevy",
     description: "Strength workouts and routines.",
@@ -2998,6 +3188,7 @@ export const PROVIDER_DEFAULT_ENABLED: Record<ProviderName, boolean> = {
   withings: false,
   strava: false,
   oura: false,
+  stryd: false,
 };
 
 export function isProviderEnabled(env: Env, name: ProviderName): boolean {
@@ -3154,18 +3345,32 @@ export function renderProviderSyncRows(
   lapSettingsOff?: string[] | null,
   autoTagGear?: boolean,
   autoLabelScopeMissing?: boolean,
+  strydSyncAllRuns?: boolean,
+  strydSyncStatus?: { at: number; ok: boolean; message: string },
 ): string {
   const active = new Set(activeProviders(env).map((p) => p.name));
-  const rows = syncsForSource(source).filter((s) => active.has(s.dest));
+  // The intervals→stryd row lives on the Stryd card (with its scope
+  // toggle below), not the Intervals card — Stryd is a sync
+  // destination only, so its card would otherwise be empty.
+  const strydCard = source === "stryd" && active.has("intervals");
+  const rows = (
+    strydCard
+      ? syncsForSource("intervals").filter((s) => s.dest === "stryd")
+      : syncsForSource(source).filter(
+          (s) => !(source === "intervals" && s.dest === "stryd"),
+        )
+  ).filter((s) => active.has(s.dest));
   if (rows.length === 0) return "";
 
   // A block whose rows all stay inside the same provider (currently only
   // intervals → intervals auto-label) isn't syncing *to* anything — it's
   // an automation running inside that provider. Label it as such; the
   // "Auto-sync to:" heading only fits blocks that send data elsewhere.
-  const blockLabel = rows.every((s) => s.dest === source)
-    ? "Automations:"
-    : "Auto-sync to:";
+  const blockLabel = strydCard
+    ? "Auto-sync from Intervals.icu:"
+    : rows.every((s) => s.dest === source)
+      ? "Automations:"
+      : "Auto-sync to:";
 
   // Deprecated syncs are hidden entirely for users who don't have them
   // on — no disabled row, no turn-on path. Users who do have one on
@@ -3181,7 +3386,11 @@ export function renderProviderSyncRows(
     // Deprecated syncs can't be turned on by users who don't already
     // have them on; users who do can still turn them off.
     const deprecatedLocked = sync.deprecated === true && !enabled;
-    const disabled = !destConnected[sync.dest] || deprecatedLocked;
+    // On the Stryd card the row's source (Intervals) is the connection
+    // that can be missing; elsewhere it's the destination.
+    const disabled =
+      (strydCard ? !destConnected["intervals"] : !destConnected[sync.dest]) ||
+      deprecatedLocked;
     const stateEmoji = enabled ? "🟢" : "⚪";
     const action = enabled ? "Turn off" : "Turn on";
     const nextValue = enabled ? "" : "1"; // submit flips: empty disables, "1" enables
@@ -3189,9 +3398,13 @@ export function renderProviderSyncRows(
     // syncing *to* anything — drop the "→ dest" suffix (and the aria
     // "sync to" phrasing) so the row reads as just the automation name.
     const sameProvider = sync.dest === sync.source;
-    const buttonLabel = sameProvider
-      ? `${stateEmoji} ${sync.contentLabel}`
-      : `${stateEmoji} ${sync.contentLabel} → ${destLabel}`;
+    // Stryd card: the destination is the card itself — label the row
+    // by source instead ("Indoor runs ← Intervals.icu" reads
+    // awkwardly; plain content label + notes carry it).
+    const buttonLabel =
+      sameProvider || strydCard
+        ? `${stateEmoji} ${sync.contentLabel}`
+        : `${stateEmoji} ${sync.contentLabel} → ${destLabel}`;
     const ariaLabel = sameProvider
       ? `${action} ${sync.contentLabel.toLowerCase()}`
       : `${action} ${sync.contentLabel.toLowerCase()} sync to ${destLabel}`;
@@ -3204,7 +3417,7 @@ export function renderProviderSyncRows(
     const disabledHint = deprecatedLocked
       ? `<p class="sync-hint">Deprecated \u2014 no longer available to turn on. Intervals.icu syncs Hevy natively (Settings \u2192 Connections).</p>`
       : disabled
-        ? `<p class="sync-hint">Connect ${escape(destLabel)} to enable.</p>`
+        ? `<p class="sync-hint">Connect ${escape(strydCard ? "Intervals.icu" : destLabel)} to enable.</p>`
         : "";
     const deprecationWarning =
       sync.deprecated === true && enabled
@@ -3311,6 +3524,26 @@ export function renderProviderSyncRows(
       </form>`;
   }
 
+  // Stryd scope + last-sync status (Stryd card; the on/off row itself
+  // stays on the Intervals card as the intervals→stryd registry row).
+  // Scope defaults to treadmill-only.
+  let strydRows = "";
+  if (strydCard) {
+    const allRuns = strydSyncAllRuns === true;
+    const intervalsDisconnected = !destConnected["intervals"];
+    const statusLine = strydSyncStatus
+      ? `<p class="${strydSyncStatus.ok ? "sync-fields" : "sync-warning"}">Last Stryd sync ${escape(new Date(strydSyncStatus.at).toISOString())}: ${escape(strydSyncStatus.message)}</p>`
+      : "";
+    strydRows = `
+      <form method="POST" action="/settings/stryd-scope-toggle" class="sync-toggle-row">
+        <input type="hidden" name="enabled" value="${allRuns ? "" : "1"}" />
+        <button type="submit" class="sync-row"${intervalsDisconnected ? " disabled" : ""} aria-label="${escape(allRuns ? "Limit Stryd sync to indoor runs" : "Sync all runs to Stryd")}">${allRuns ? "🟢" : "⚪"} All runs (not just indoor runs)</button>
+        <p class="sync-fields">Off (default): only workouts marked Indoor in Intervals.icu sync. On: every planned run workout syncs.</p>
+        ${intervalsDisconnected ? `<p class="sync-hint">Connect Intervals.icu to enable.</p>` : ""}
+        ${statusLine}
+      </form>`;
+  }
+
   return `
     <div class="sync-block">
       <p class="sync-block-label">${blockLabel}</p>
@@ -3318,6 +3551,7 @@ export function renderProviderSyncRows(
       ${cadenceRow}
       ${gearTagRow}
       ${strengthLoadRow}
+      ${strydRows}
     </div>`;
 }
 
@@ -3494,7 +3728,7 @@ async function renderSettingsPage(
         ? `<p class="muted">Couldn't re-verify the key just now (${escape(ui.label)} didn't answer) — showing last known state.</p>`
         : "";
       const header = `
-          <h2>${escape(ui.label)} ${statusBadge}${signinBadge}</h2>
+          <h2>${escape(ui.label)}${ui.name === "stryd" ? " (Experimental)" : ""} ${statusBadge}${signinBadge}</h2>
           <p>${escape(ui.description)} <span class="muted">${escape(ui.helpText)}</span></p>${unverifiedNote}`;
       const errorBlock = localError ? `<div class="error">${escape(localError)}</div>` : "";
 
@@ -3514,6 +3748,8 @@ async function renderSettingsPage(
           lapSettingsOff,
           userSettings.autoTagGear,
           userSettings.autoLabelScopeMissingAt !== undefined,
+          userSettings.strydSyncAllRuns,
+          userSettings.strydSyncStatus,
         );
         const webhookBlock =
           ui.name === "hevy" && hevyWebhookToken

@@ -20,8 +20,14 @@ test("auto-label is a registered intervals → intervals sync", () => {
 
 test("auto-label renders under the Intervals card", () => {
   const sources = syncsForSource("intervals");
-  assert.equal(sources.length, 1);
+  assert.equal(sources.length, 2);
   assert.equal(sources[0].contentLabel, "Auto-label activity intervals");
+  assert.equal(sources[1].dest, "stryd");
+});
+
+test("stryd sync is opt-in: off for new signups", () => {
+  assert.equal(DEFAULT_SYNCS["intervals.stryd"], false);
+  assert.equal(lookupSync("intervals", "stryd")?.contentLabel, "Indoor runs");
 });
 
 test("disconnecting Intervals revokes auto-label", () => {
