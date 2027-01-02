@@ -131,7 +131,7 @@ export const SYNCS: readonly SyncDescriptor[] = [
     contentLabel: "Indoor runs",
     defaultOff: true,
     description:
-      "Sync planned indoor workouts from Intervals.icu to your Stryd calendar for execution in the Stryd app with incline-adjusted power. Only workouts marked Indoor sync by default (per-step incline carries over; steps without incline default to 1%). Edits, moves, and deletions of synced workouts follow; workouts you created in Stryd yourself are never touched. Requires a Stryd Membership. Default off.",
+      "Sync planned indoor workouts from Intervals.icu to your Stryd calendar for execution in the Stryd app with incline-adjusted power. Only workouts marked Indoor sync by default (per-step incline carries over; steps without incline default to 1%). Edits, moves, and deletions of synced workouts follow; workouts you created in Stryd yourself are never touched. Only structured-JSON run workouts sync; steps need power zone/pct or explicit pace targets — HR, no-target, absolute-watt, and pace-zone/pct steps skip the whole workout (reported in the sync status, never silent), and pace secondaries are dropped. Requires a Stryd Membership. Default off.",
     notes: [
       "Mark the workout Indoor in Intervals.icu and set per-step incline percent in the structured workout JSON; only indoor workouts sync unless all-runs scope is chosen in Settings.",
       "Power zone/pct targets sync as % of critical power; HR-target workouts cannot sync and are reported in Settings.",
