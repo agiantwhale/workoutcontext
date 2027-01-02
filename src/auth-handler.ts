@@ -3723,7 +3723,7 @@ async function renderSettingsPage(
         ? `<p class="muted">Couldn't re-verify the key just now (${escape(ui.label)} didn't answer) — showing last known state.</p>`
         : "";
       const header = `
-          <h2>${escape(ui.label)} ${statusBadge}${signinBadge}</h2>
+          <h2>${escape(ui.label)}${ui.name === "stryd" ? " (Beta)" : ""} ${statusBadge}${signinBadge}</h2>
           <p>${escape(ui.description)} <span class="muted">${escape(ui.helpText)}</span></p>${unverifiedNote}`;
       const errorBlock = localError ? `<div class="error">${escape(localError)}</div>` : "";
 
