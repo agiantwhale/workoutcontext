@@ -463,7 +463,7 @@ export const workoutJsonSchema = z
         surface: z
           .enum(WORKOUT_SURFACES)
           .optional()
-          .describe("Execution surface, e.g. 'treadmill'. Indoor workouts sync to Stryd for incline-adjusted execution when that sync is on; per-step incline goes on each step."),
+          .describe("Execution surface, e.g. 'treadmill'. Indoor runs sync to Stryd for incline-adjusted execution when that sync is on; per-step incline goes on each step."),
       })
       .passthrough()
       .optional(),

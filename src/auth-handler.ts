@@ -362,8 +362,8 @@ function renderWelcomePage(env: Env, session: Session | null, mcpUrl: string): R
     "Body composition": "on every weigh-in",
     "Strength workouts": "as soon as you save the session",
     // Planned workouts aren't "recorded" by the source — no trigger
-    // clause; the row reads "… — indoor workouts."
-    "Indoor workouts": "",
+    // clause; the row reads "… — indoor runs."
+    "Indoor runs": "",
   };
   const syncList = Array.from(groups.values())
     .map((g) => {
@@ -3394,7 +3394,7 @@ export function renderProviderSyncRows(
     // "sync to" phrasing) so the row reads as just the automation name.
     const sameProvider = sync.dest === sync.source;
     // Stryd card: the destination is the card itself — label the row
-    // by source instead ("Indoor workouts ← Intervals.icu" reads
+    // by source instead ("Indoor runs ← Intervals.icu" reads
     // awkwardly; plain content label + notes carry it).
     const buttonLabel =
       sameProvider || strydCard
@@ -3532,7 +3532,7 @@ export function renderProviderSyncRows(
     strydRows = `
       <form method="POST" action="/settings/stryd-scope-toggle" class="sync-toggle-row">
         <input type="hidden" name="enabled" value="${allRuns ? "" : "1"}" />
-        <button type="submit" class="sync-row"${intervalsDisconnected ? " disabled" : ""} aria-label="${escape(allRuns ? "Limit Stryd sync to indoor workouts" : "Sync all run workouts to Stryd")}">${allRuns ? "🟢" : "⚪"} Sync all runs to Stryd (not just indoor)</button>
+        <button type="submit" class="sync-row"${intervalsDisconnected ? " disabled" : ""} aria-label="${escape(allRuns ? "Limit Stryd sync to indoor runs" : "Sync all runs to Stryd")}">${allRuns ? "🟢" : "⚪"} All runs (not just indoor runs)</button>
         <p class="sync-fields">Off (default): only workouts marked Indoor in Intervals.icu sync. On: every planned run workout syncs.</p>
         ${intervalsDisconnected ? `<p class="sync-hint">Connect Intervals.icu to enable.</p>` : ""}
         ${statusLine}

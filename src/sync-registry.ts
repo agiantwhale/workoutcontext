@@ -128,7 +128,7 @@ export const SYNCS: readonly SyncDescriptor[] = [
   {
     source: "intervals",
     dest: "stryd",
-    contentLabel: "Indoor workouts",
+    contentLabel: "Indoor runs",
     defaultOff: true,
     description:
       "Sync planned indoor workouts from Intervals.icu to your Stryd calendar for execution in the Stryd app with incline-adjusted power. Only workouts marked Indoor sync by default (per-step incline carries over; steps without incline default to 1%). Edits, moves, and deletions of synced workouts follow; workouts you created in Stryd yourself are never touched. Requires a Stryd Membership. Default off.",
