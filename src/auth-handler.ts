@@ -3345,15 +3345,21 @@ export function renderProviderSyncRows(
 ): string {
   const active = new Set(activeProviders(env).map((p) => p.name));
   const rows = syncsForSource(source).filter((s) => active.has(s.dest));
-  if (rows.length === 0) return "";
+  // Stryd has no outgoing registry syncs, but its card carries the
+  // intervals→stryd scope toggle (below) — don't early-return there.
+  const strydCard = source === "stryd" && active.has("intervals");
+  if (rows.length === 0 && !strydCard) return "";
 
   // A block whose rows all stay inside the same provider (currently only
   // intervals → intervals auto-label) isn't syncing *to* anything — it's
   // an automation running inside that provider. Label it as such; the
   // "Auto-sync to:" heading only fits blocks that send data elsewhere.
-  const blockLabel = rows.every((s) => s.dest === source)
-    ? "Automations:"
-    : "Auto-sync to:";
+  const blockLabel =
+    rows.length === 0
+      ? "Sync options:"
+      : rows.every((s) => s.dest === source)
+        ? "Automations:"
+        : "Auto-sync to:";
 
   // Deprecated syncs are hidden entirely for users who don't have them
   // on — no disabled row, no turn-on path. Users who do have one on
@@ -3499,19 +3505,22 @@ export function renderProviderSyncRows(
       </form>`;
   }
 
-  // Stryd scope + last-sync status (Intervals card, under the
-  // intervals→stryd registry row). Scope defaults to treadmill-only.
+  // Stryd scope + last-sync status (Stryd card; the on/off row itself
+  // stays on the Intervals card as the intervals→stryd registry row).
+  // Scope defaults to treadmill-only.
   let strydRows = "";
-  if (source === "intervals" && active.has("stryd")) {
+  if (strydCard) {
     const allRuns = strydSyncAllRuns === true;
+    const intervalsDisconnected = !destConnected["intervals"];
     const statusLine = strydSyncStatus
       ? `<p class="${strydSyncStatus.ok ? "sync-fields" : "sync-warning"}">Last Stryd sync ${escape(new Date(strydSyncStatus.at).toISOString())}: ${escape(strydSyncStatus.message)}</p>`
       : "";
     strydRows = `
       <form method="POST" action="/settings/stryd-scope-toggle" class="sync-toggle-row">
         <input type="hidden" name="enabled" value="${allRuns ? "" : "1"}" />
-        <button type="submit" class="sync-row" aria-label="${escape(allRuns ? "Limit Stryd sync to treadmill workouts" : "Sync all run workouts to Stryd")}">${allRuns ? "🟢" : "⚪"} Sync all runs to Stryd (not just treadmill)</button>
-        <p class="sync-fields">Off (default): only workouts with meta.surface 'treadmill' sync. On: every planned run workout syncs.</p>
+        <button type="submit" class="sync-row"${intervalsDisconnected ? " disabled" : ""} aria-label="${escape(allRuns ? "Limit Stryd sync to treadmill workouts" : "Sync all run workouts to Stryd")}">${allRuns ? "🟢" : "⚪"} Sync all runs to Stryd (not just treadmill)</button>
+        <p class="sync-fields">Off (default): only workouts with meta.surface 'treadmill' sync from Intervals.icu. On: every planned run workout syncs. The sync itself is turned on in the Intervals.icu box above.</p>
+        ${intervalsDisconnected ? `<p class="sync-hint">Connect Intervals.icu to enable.</p>` : ""}
         ${statusLine}
       </form>`;
   }
