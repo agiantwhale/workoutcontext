@@ -206,13 +206,18 @@ export async function runStrydSync(
         created++;
       } else if (action.kind === "update") {
         const w = action.desired.payload.workout;
+        // Update schema differs from create: flat fields, the
+        // description field is `description` (create nests `desc`
+        // under workout), and surface is a plain enum — omit it when
+        // null (create accepts null, update rejects it). Verified
+        // live Jan 1, 2027: `desc` 422s as an additional property.
         await deps.callTool("endurance_update_workout", {
           goal: deps.goal,
           workout_id: action.entry.strydWorkoutId,
           title: w.title,
-          desc: w.desc,
+          description: w.desc,
           type: w.type,
-          surface: w.surface,
+          ...(w.surface ? { surface: w.surface } : {}),
           blocks: w.blocks,
         });
         next[action.desired.eventId] = {

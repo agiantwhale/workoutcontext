@@ -117,11 +117,38 @@ test("engine: creates treadmill workout, second run no-ops, removal deletes", as
   assert.equal(r2.created + r2.updated + r2.deleted, 0);
   assert.equal(calls.length, 1);
 
+  // Changed workout → update. Update schema is flat with
+  // `description` (not create's nested `desc`); `desc` 422s live.
+  const changed = {
+    ...treadmillWorkout,
+    sections: [
+      {
+        name: "Main",
+        steps: [
+          { duration: { minutes: 40 }, target: { zone: 1 as const }, incline: 1 },
+        ],
+      },
+    ],
+  };
+  events = [
+    {
+      ...event,
+      description: renderWorkoutDescription(changed as never).description,
+    },
+  ];
+  const rUp = await runStrydSync(kv, "u1", false, deps);
+  assert.equal(rUp.updated, 1);
+  assert.equal(calls[1].name, "endurance_update_workout");
+  assert.equal(calls[1].args.workout_id, "999");
+  assert.equal(typeof calls[1].args.description, "string");
+  assert.equal("desc" in calls[1].args, false);
+  assert.equal(calls[1].args.surface, "treadmill");
+
   events = [];
   const r3 = await runStrydSync(kv, "u1", false, deps);
   assert.equal(r3.deleted, 1);
-  assert.equal(calls[1].name, "endurance_delete_workout");
-  assert.equal(calls[1].args.workout_id, "999");
+  assert.equal(calls[2].name, "endurance_delete_workout");
+  assert.equal(calls[2].args.workout_id, "999");
 });
 
 test("engine: non-treadmill skipped by default, synced with all-runs", async () => {
