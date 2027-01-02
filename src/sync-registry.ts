@@ -135,7 +135,6 @@ export const SYNCS: readonly SyncDescriptor[] = [
     notes: [
       "Mark the workout Indoor in Intervals.icu and set per-step incline percent in the structured workout JSON; only indoor workouts sync unless all-runs scope is chosen in Settings.",
       "Power zone/pct targets sync as % of critical power; HR-target workouts cannot sync and are reported in Settings.",
-      "Requires an active Stryd Membership — Stryd's server refuses workout writes without one.",
     ],
   },
 ] as const;
