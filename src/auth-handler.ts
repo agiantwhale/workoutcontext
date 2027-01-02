@@ -362,8 +362,12 @@ function renderWelcomePage(env: Env, session: Session | null, mcpUrl: string): R
     "Body composition": "on every weigh-in",
     "Strength workouts": "as soon as you save the session",
     // Planned workouts aren't "recorded" by the source — no trigger
-    // clause; the row reads "… — indoor runs."
+    // clause; the row reads "… — indoor runs (or all runs)."
     "Indoor runs": "",
+  };
+  // Homepage-only label overrides (Settings keeps the registry label).
+  const homepageLabel: Record<string, string> = {
+    "Indoor runs": "indoor runs (or all runs)",
   };
   const syncList = Array.from(groups.values())
     .map((g) => {
@@ -371,7 +375,8 @@ function renderWelcomePage(env: Env, session: Session | null, mcpUrl: string): R
       const destLabels = g.dests.map((d) => labelByName.get(d)!).join(" / ");
       const trigger = triggerCopy[g.contentLabel] ?? "as soon as the source records it";
       const triggerClause = trigger ? `, ${escape(trigger)}` : "";
-      return `<li><strong>${escape(sourceLabel)} → ${escape(destLabels)}</strong> — ${escape(g.contentLabel.toLowerCase())}${triggerClause}.</li>`;
+      const label = homepageLabel[g.contentLabel] ?? g.contentLabel.toLowerCase();
+      return `<li><strong>${escape(sourceLabel)} → ${escape(destLabels)}</strong> — ${escape(label)}${triggerClause}.</li>`;
     })
     .join("\n");
 
@@ -3144,7 +3149,7 @@ export const PROVIDER_UIS: ProviderUI[] = [
   {
     name: "stryd",
     label: "Stryd",
-    description: "Sync planned indoor workouts to your Stryd calendar for incline-adjusted execution in the Stryd app.",
+    description: "Sync planned indoor runs (or all runs) to your Stryd calendar for incline-adjusted execution in the Stryd app.",
     helpUrl: "https://www.stryd.com",
     helpText: "Requires a Stryd Membership.",
     authType: "oauth",
