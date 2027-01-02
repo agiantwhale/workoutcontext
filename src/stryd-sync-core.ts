@@ -72,7 +72,10 @@ export function isSyncableEvent(
   if (event.category !== "WORKOUT") return false;
   const type = typeof event.type === "string" ? event.type : workout.sport;
   if (!RUN_TYPES.has(type) && workout.sport !== "Run") return false;
-  if (!allRuns && workout.meta?.surface !== "treadmill") return false;
+  // Default scope is the event's own Indoor flag (Intervals calendar
+  // checkbox), not workout meta — a treadmill session planned in the
+  // Intervals UI syncs without any WorkoutContext metadata.
+  if (!allRuns && event.indoor !== true) return false;
   return true;
 }
 
@@ -123,6 +126,7 @@ export interface StrydSyncDeps {
     date: string;
     eventId: string;
     caption?: string;
+    indoor?: boolean;
   }) => StrydCreatePayload;
   contentHash: (workout: StrydCreatePayload["workout"]) => string;
   isMappingError: (e: unknown) => e is { unmappable: string[] };
@@ -163,6 +167,7 @@ export async function runStrydSync(
         date,
         eventId,
         caption: (workout as StoredWorkoutJson).caption,
+        indoor: event.indoor === true,
       });
       desired.push({
         eventId,

@@ -24,7 +24,7 @@ export const STRYD_MCP_URL = "https://mcp.endurance.stryd.com/mcp";
 export const STRYD_AUTH_BASE = "https://auth.stryd.com";
 export const STRYD_SCOPES = "offline_access endurance:workouts:write";
 export const STRYD_SYNC_GOAL =
-  "Sync my planned treadmill workouts from Intervals.icu to Stryd";
+  "Sync my planned indoor workouts from Intervals.icu to Stryd";
 
 export interface StrydTokens {
   accessToken: string;

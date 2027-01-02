@@ -22,7 +22,7 @@ const injected = {
   contentHash: strydContentHash,
   isMappingError: (e: unknown): e is StrydMappingError =>
     e instanceof StrydMappingError,
-  goal: "Sync my planned treadmill workouts from Intervals.icu to Stryd",
+  goal: "Sync my planned indoor workouts from Intervals.icu to Stryd",
 };
 
 const desired = (eventId: string, date: string, hash: string): DesiredWorkout =>
@@ -95,6 +95,7 @@ test("engine: creates treadmill workout, second run no-ops, removal deletes", as
     name: "Easy 30min treadmill",
     category: "WORKOUT",
     type: "Run",
+    indoor: true,
     start_date_local: "2027-01-03T07:00:00",
     description: renderWorkoutDescription(treadmillWorkout as never).description,
   };
@@ -111,7 +112,7 @@ test("engine: creates treadmill workout, second run no-ops, removal deletes", as
   const r1 = await runStrydSync(kv, "u1", false, deps);
   assert.equal(r1.created, 1);
   assert.equal(calls[0].name, "endurance_create_workout");
-  assert.match(String(calls[0].args.goal), /treadmill/);
+  assert.match(String(calls[0].args.goal), /indoor/);
 
   const r2 = await runStrydSync(kv, "u1", false, deps);
   assert.equal(r2.created + r2.updated + r2.deleted, 0);
@@ -151,7 +152,7 @@ test("engine: creates treadmill workout, second run no-ops, removal deletes", as
   assert.equal(calls[2].args.workout_id, "999");
 });
 
-test("engine: non-treadmill skipped by default, synced with all-runs", async () => {
+test("engine: outdoor skipped by default, synced with all-runs", async () => {
   const kv = fakeKv();
   const road = {
     ...treadmillWorkout,

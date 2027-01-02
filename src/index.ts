@@ -403,7 +403,7 @@ export class WorkoutContextMCP extends McpAgent<Env, unknown, Props> {
       } else {
         this.server.tool(
           "stryd_sync_now",
-          "Sync planned treadmill workouts from Intervals.icu to the user's Stryd calendar now (next 14 days; treadmill-surface workouts only unless all-runs scope is on in Settings). Creates, updates, reschedules, and deletes only workouts this sync created. Requires the intervals→stryd sync toggle on in Settings or workoutcontext_feature_flags (intervalsToStryd).",
+          "Sync planned indoor workouts from Intervals.icu to the user's Stryd calendar now (next 14 days; Indoor-marked workouts only unless all-runs scope is on in Settings). Creates, updates, reschedules, and deletes only workouts this sync created. Requires the intervals→stryd sync toggle on in Settings or workoutcontext_feature_flags (intervalsToStryd).",
           {},
           async () => {
             const result = await syncStrydForUser(this.env, userId);

@@ -9,8 +9,8 @@
 // today-or-later only, and mapping entries whose date has passed are
 // pruned without a delete call (Stryd refuses to delete done workouts).
 //
-// Scope: treadmill-surface workouts only by default
-// (meta.surface === "treadmill"); settings.strydSyncAllRuns widens to
+// Scope: Indoor-marked workouts only by default
+// (event.indoor === true); settings.strydSyncAllRuns widens to
 // all planned run workouts. Unmappable workouts (HR targets etc.) are
 // skipped and reported in settings.strydSyncStatus — never silent.
 

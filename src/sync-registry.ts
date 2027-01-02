@@ -128,12 +128,12 @@ export const SYNCS: readonly SyncDescriptor[] = [
   {
     source: "intervals",
     dest: "stryd",
-    contentLabel: "Treadmill workouts",
+    contentLabel: "Indoor workouts",
     defaultOff: true,
     description:
-      "Sync planned treadmill workouts from Intervals.icu to your Stryd calendar for execution in the Stryd app with incline-adjusted power. Only workouts with meta.surface 'treadmill' sync by default (per-step incline carries over; steps without incline default to 1%). Edits, moves, and deletions of synced workouts follow; workouts you created in Stryd yourself are never touched. Requires a Stryd Membership. Default off.",
+      "Sync planned indoor workouts from Intervals.icu to your Stryd calendar for execution in the Stryd app with incline-adjusted power. Only workouts marked Indoor sync by default (per-step incline carries over; steps without incline default to 1%). Edits, moves, and deletions of synced workouts follow; workouts you created in Stryd yourself are never touched. Requires a Stryd Membership. Default off.",
     notes: [
-      "Set meta.surface to 'treadmill' and per-step incline percent in the structured workout JSON; only those workouts sync unless all-runs scope is chosen in Settings.",
+      "Mark the workout Indoor in Intervals.icu and set per-step incline percent in the structured workout JSON; only indoor workouts sync unless all-runs scope is chosen in Settings.",
       "Power zone/pct targets sync as % of critical power; HR-target workouts cannot sync and are reported in Settings.",
       "Requires an active Stryd Membership — Stryd's server refuses workout writes without one.",
     ],

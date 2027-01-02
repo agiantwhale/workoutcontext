@@ -362,8 +362,8 @@ function renderWelcomePage(env: Env, session: Session | null, mcpUrl: string): R
     "Body composition": "on every weigh-in",
     "Strength workouts": "as soon as you save the session",
     // Planned workouts aren't "recorded" by the source — no trigger
-    // clause; the row reads "… — treadmill workouts."
-    "Treadmill workouts": "",
+    // clause; the row reads "… — indoor workouts."
+    "Indoor workouts": "",
   };
   const syncList = Array.from(groups.values())
     .map((g) => {
@@ -3144,7 +3144,7 @@ export const PROVIDER_UIS: ProviderUI[] = [
   {
     name: "stryd",
     label: "Stryd",
-    description: "Sync planned treadmill workouts to your Stryd calendar for incline-adjusted execution in the Stryd app.",
+    description: "Sync planned indoor workouts to your Stryd calendar for incline-adjusted execution in the Stryd app.",
     helpUrl: "https://www.stryd.com",
     helpText: "Requires a Stryd Membership.",
     authType: "oauth",
@@ -3344,22 +3344,28 @@ export function renderProviderSyncRows(
   strydSyncStatus?: { at: number; ok: boolean; message: string },
 ): string {
   const active = new Set(activeProviders(env).map((p) => p.name));
-  const rows = syncsForSource(source).filter((s) => active.has(s.dest));
-  // Stryd has no outgoing registry syncs, but its card carries the
-  // intervals→stryd scope toggle (below) — don't early-return there.
+  // The intervals→stryd row lives on the Stryd card (with its scope
+  // toggle below), not the Intervals card — Stryd is a sync
+  // destination only, so its card would otherwise be empty.
   const strydCard = source === "stryd" && active.has("intervals");
-  if (rows.length === 0 && !strydCard) return "";
+  const rows = (
+    strydCard
+      ? syncsForSource("intervals").filter((s) => s.dest === "stryd")
+      : syncsForSource(source).filter(
+          (s) => !(source === "intervals" && s.dest === "stryd"),
+        )
+  ).filter((s) => active.has(s.dest));
+  if (rows.length === 0) return "";
 
   // A block whose rows all stay inside the same provider (currently only
   // intervals → intervals auto-label) isn't syncing *to* anything — it's
   // an automation running inside that provider. Label it as such; the
   // "Auto-sync to:" heading only fits blocks that send data elsewhere.
-  const blockLabel =
-    rows.length === 0
-      ? "Sync options:"
-      : rows.every((s) => s.dest === source)
-        ? "Automations:"
-        : "Auto-sync to:";
+  const blockLabel = strydCard
+    ? "Auto-sync from Intervals.icu:"
+    : rows.every((s) => s.dest === source)
+      ? "Automations:"
+      : "Auto-sync to:";
 
   // Deprecated syncs are hidden entirely for users who don't have them
   // on — no disabled row, no turn-on path. Users who do have one on
@@ -3375,7 +3381,11 @@ export function renderProviderSyncRows(
     // Deprecated syncs can't be turned on by users who don't already
     // have them on; users who do can still turn them off.
     const deprecatedLocked = sync.deprecated === true && !enabled;
-    const disabled = !destConnected[sync.dest] || deprecatedLocked;
+    // On the Stryd card the row's source (Intervals) is the connection
+    // that can be missing; elsewhere it's the destination.
+    const disabled =
+      (strydCard ? !destConnected["intervals"] : !destConnected[sync.dest]) ||
+      deprecatedLocked;
     const stateEmoji = enabled ? "🟢" : "⚪";
     const action = enabled ? "Turn off" : "Turn on";
     const nextValue = enabled ? "" : "1"; // submit flips: empty disables, "1" enables
@@ -3383,9 +3393,13 @@ export function renderProviderSyncRows(
     // syncing *to* anything — drop the "→ dest" suffix (and the aria
     // "sync to" phrasing) so the row reads as just the automation name.
     const sameProvider = sync.dest === sync.source;
-    const buttonLabel = sameProvider
-      ? `${stateEmoji} ${sync.contentLabel}`
-      : `${stateEmoji} ${sync.contentLabel} → ${destLabel}`;
+    // Stryd card: the destination is the card itself — label the row
+    // by source instead ("Indoor workouts ← Intervals.icu" reads
+    // awkwardly; plain content label + notes carry it).
+    const buttonLabel =
+      sameProvider || strydCard
+        ? `${stateEmoji} ${sync.contentLabel}`
+        : `${stateEmoji} ${sync.contentLabel} → ${destLabel}`;
     const ariaLabel = sameProvider
       ? `${action} ${sync.contentLabel.toLowerCase()}`
       : `${action} ${sync.contentLabel.toLowerCase()} sync to ${destLabel}`;
@@ -3398,7 +3412,7 @@ export function renderProviderSyncRows(
     const disabledHint = deprecatedLocked
       ? `<p class="sync-hint">Deprecated \u2014 no longer available to turn on. Intervals.icu syncs Hevy natively (Settings \u2192 Connections).</p>`
       : disabled
-        ? `<p class="sync-hint">Connect ${escape(destLabel)} to enable.</p>`
+        ? `<p class="sync-hint">Connect ${escape(strydCard ? "Intervals.icu" : destLabel)} to enable.</p>`
         : "";
     const deprecationWarning =
       sync.deprecated === true && enabled
@@ -3518,8 +3532,8 @@ export function renderProviderSyncRows(
     strydRows = `
       <form method="POST" action="/settings/stryd-scope-toggle" class="sync-toggle-row">
         <input type="hidden" name="enabled" value="${allRuns ? "" : "1"}" />
-        <button type="submit" class="sync-row"${intervalsDisconnected ? " disabled" : ""} aria-label="${escape(allRuns ? "Limit Stryd sync to treadmill workouts" : "Sync all run workouts to Stryd")}">${allRuns ? "🟢" : "⚪"} Sync all runs to Stryd (not just treadmill)</button>
-        <p class="sync-fields">Off (default): only workouts with meta.surface 'treadmill' sync from Intervals.icu. On: every planned run workout syncs. The sync itself is turned on in the Intervals.icu box above.</p>
+        <button type="submit" class="sync-row"${intervalsDisconnected ? " disabled" : ""} aria-label="${escape(allRuns ? "Limit Stryd sync to indoor workouts" : "Sync all run workouts to Stryd")}">${allRuns ? "🟢" : "⚪"} Sync all runs to Stryd (not just indoor)</button>
+        <p class="sync-fields">Off (default): only workouts marked Indoor in Intervals.icu sync. On: every planned run workout syncs.</p>
         ${intervalsDisconnected ? `<p class="sync-hint">Connect Intervals.icu to enable.</p>` : ""}
         ${statusLine}
       </form>`;

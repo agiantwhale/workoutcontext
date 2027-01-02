@@ -27,7 +27,7 @@ test("auto-label renders under the Intervals card", () => {
 
 test("stryd sync is opt-in: off for new signups", () => {
   assert.equal(DEFAULT_SYNCS["intervals.stryd"], false);
-  assert.equal(lookupSync("intervals", "stryd")?.contentLabel, "Treadmill workouts");
+  assert.equal(lookupSync("intervals", "stryd")?.contentLabel, "Indoor workouts");
 });
 
 test("disconnecting Intervals revokes auto-label", () => {

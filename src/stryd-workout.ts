@@ -255,15 +255,21 @@ export function mapWorkoutToStryd(args: {
   date: string; // YYYY-MM-DD
   eventId: string | number;
   caption?: string;
+  // Event's Indoor flag: an indoor run executes on a treadmill in
+  // Stryd regardless of meta.surface (which may be absent when the
+  // workout was planned in the Intervals UI).
+  indoor?: boolean;
   options?: StrydMappingOptions;
 }): StrydCreatePayload {
   const { workout, title, date, eventId } = args;
   const opts = args.options ?? {};
   const surface = (
-    workout.meta?.surface &&
-    (STRYD_SURFACES as readonly string[]).includes(workout.meta.surface)
-      ? workout.meta.surface
-      : null
+    args.indoor
+      ? "treadmill"
+      : workout.meta?.surface &&
+          (STRYD_SURFACES as readonly string[]).includes(workout.meta.surface)
+        ? workout.meta.surface
+        : null
   ) as StrydSurface | null;
   const unmappable: string[] = [];
 

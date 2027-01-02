@@ -198,3 +198,15 @@ test("SS zone and zone ranges", () => {
     max: 100,
   });
 });
+
+test("indoor flag forces treadmill surface without meta", () => {
+  const out = mapWorkoutToStryd({
+    workout: { ...THRESHOLD, meta: undefined },
+    title: "Indoor threshold",
+    date: "2027-01-06",
+    eventId: 1,
+    indoor: true,
+  });
+  assert.equal(out.workout.surface, "treadmill");
+  assert.equal(out.workout.blocks[0].segments[0].incline, 1);
+});
