@@ -362,12 +362,12 @@ function renderWelcomePage(env: Env, session: Session | null, mcpUrl: string): R
     "Body composition": "on every weigh-in",
     "Strength workouts": "as soon as you save the session",
     // Planned workouts aren't "recorded" by the source — no trigger
-    // clause; the row reads "… — indoor runs (or all runs)."
+    // clause; the row reads "… — indoor runs (or all runs), experimental …"
     "Indoor runs": "",
   };
   // Homepage-only label overrides (Settings keeps the registry label).
   const homepageLabel: Record<string, string> = {
-    "Indoor runs": "indoor runs (or all runs)",
+    "Indoor runs": "indoor runs (or all runs), experimental \u2014 completed runs don't sync back to Intervals.icu yet",
   };
   const syncList = Array.from(groups.values())
     .map((g) => {
@@ -3149,7 +3149,7 @@ export const PROVIDER_UIS: ProviderUI[] = [
   {
     name: "stryd",
     label: "Stryd",
-    description: "Sync planned indoor runs (or all runs) to your Stryd calendar for incline-adjusted execution in the Stryd app.",
+    description: "Experimental: sync planned indoor runs (or all runs) to your Stryd calendar for incline-adjusted execution in the Stryd app. Completed runs do not sync back to Intervals.icu yet.",
     helpUrl: "https://www.stryd.com",
     helpText: "Requires a Stryd Membership.",
     authType: "oauth",
@@ -3728,7 +3728,7 @@ async function renderSettingsPage(
         ? `<p class="muted">Couldn't re-verify the key just now (${escape(ui.label)} didn't answer) — showing last known state.</p>`
         : "";
       const header = `
-          <h2>${escape(ui.label)}${ui.name === "stryd" ? " (Beta)" : ""} ${statusBadge}${signinBadge}</h2>
+          <h2>${escape(ui.label)}${ui.name === "stryd" ? " (Experimental)" : ""} ${statusBadge}${signinBadge}</h2>
           <p>${escape(ui.description)} <span class="muted">${escape(ui.helpText)}</span></p>${unverifiedNote}`;
       const errorBlock = localError ? `<div class="error">${escape(localError)}</div>` : "";
 
